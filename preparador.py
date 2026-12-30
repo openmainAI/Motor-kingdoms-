@@ -396,7 +396,7 @@ def build_asset_plan(script_text: str) -> dict[str, Any]:
             item = resources.setdefault(key, {
                 "id": key, "nombre": name, "tipo": kind,
                 "categoria_principal": "personaje" if kind == "personaje" else "objeto",
-                "consulta": "", "requiere_transparencia": kind == "personaje",
+                "consulta": "", "requiere_transparencia": True,  # TODO recortado: personaje, lugar y objeto
                 "escenas": [], "capas_requeridas": [],
             })
             if item["tipo"] != kind:
@@ -746,6 +746,22 @@ def _extract_masked_layer(base_bytes: bytes, mask_path: Path, output_path: Path)
                 "dimensiones": [layer.width, layer.height], "bbox": list(mask.getbbox())}
 
 
+
+def _urraca_meta(cutout_path, original_path):
+    """Base Urraca: clase cuerpo/busto, recorte impecable, fondo nitido."""
+    try:
+        import urraca as _u
+        meta = {}
+        if cutout_path:
+            meta["clasificacion"] = _u.clasificar_recorte(cutout_path)
+            meta["impecable"] = _u.recorte_impecable(cutout_path)
+        with Image.open(original_path) as im:
+            meta["fondo"] = _u.fondo_ok(im.width, im.height)
+        return meta
+    except Exception as error:  # nunca maquillar: hueco declarado
+        return {"error": str(error)}
+
+
 def prepare_selected(
     manifest_path: str | Path,
     selection_path: str | Path,
@@ -794,7 +810,7 @@ def prepare_selected(
         original_path = root / "assets" / "originals" / f"{key}{extension}"
         original_path.parent.mkdir(parents=True, exist_ok=True)
         original_path.write_bytes(source_path.read_bytes())
-        transparent_required = bool(item["requiere_transparencia"] or decision.get("requires_transparency"))
+        transparent_required = True  # regla dura: todo impecable y todo recortado
         cutout_path: Path | None = None
         cutout_bytes: bytes | None = None
         alpha_ratio: float | None = None
@@ -806,6 +822,11 @@ def prepare_selected(
                 cutout_path = root / "assets" / "cutouts" / f"{key}.png"
                 cutout_path.parent.mkdir(parents=True, exist_ok=True)
                 cutout_path.write_bytes(cutout_bytes)
+                _imp = _urraca_meta(cutout_path, original_path).get("impecable", {})
+                if _imp and not _imp.get("impecable", True):
+                    raise PreparationError(
+                        "recorte no impecable, cambiar obra o Flow/HF declarado: "
+                        + "; ".join(_imp.get("errores", [])))
             else:
                 with Image.open(original_path) as opened:
                     rgba = opened.convert("RGBA")
@@ -856,6 +877,7 @@ def prepare_selected(
                 "cutout_bytes": cutout_path.stat().st_size if cutout_path else None,
                 "cutout_sha256": hashlib.sha256(cutout_path.read_bytes()).hexdigest() if cutout_path else None,
                 "dimensions": [width, height], "alpha_transparency_ratio": alpha_ratio,
+                "urraca": _urraca_meta(cutout_path, original_path),
                 "review_contact_sheet": str(prepared_sheet.relative_to(root)),
                 "layers": layers, "qa_template": qa_template,
                 "estado": "PENDIENTE_QA_VISUAL_FINAL",

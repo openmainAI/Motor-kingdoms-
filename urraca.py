@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Reglas ejecutables base Urraca v03 dorado para el motor Kingdoms.
+
+1 Cuerpo completo primero. 2 Gloria sin marco. 5 Fondo placa nitido.
+6 Hook frame 0. 7 Puerta QA 90. (3 coreografia en motor, 4 en timestamps)
+"""
+from __future__ import annotations
+import pathlib
+from PIL import Image
+
+ALTO = 1920
+FONDO_LADO_MIN = 1920
+
+
+def clasificar_recorte(png: str | pathlib.Path) -> dict:
+    """Figura completa vs busto por alpha: proporcion, pies, borde inferior."""
+    im = Image.open(png).convert("RGBA")
+    alpha = im.getchannel("A")
+    bbox = alpha.getbbox()
+    if not bbox:
+        return {"clase": "vacio", "score": 0, "error": "recorte sin sujeto"}
+    x0, y0, x1, y1 = bbox
+    ancho, alto = x1 - x0, y1 - y0
+    proporcion = alto / max(1, ancho)
+    # pies: masa alpha en el 4% inferior del bbox, repartida en dos mitades
+    franja = alpha.crop((x0, max(y0, y1 - max(2, alto // 25)), x1, y1))
+    pix = list(franja.getdata())
+    masa_inferior = sum(1 for v in pix if v > 128) / max(1, len(pix))
+    llega_borde = y1 >= im.height - 2
+    # cuerpo completo: alto y esbelto, con pies (masa inferior baja-media)
+    if proporcion >= 1.9:
+        clase, score = "cuerpo_completo", 100
+    elif proporcion >= 1.55:
+        clase, score = "medio_cuerpo", 70
+    else:
+        clase, score = "busto", 40
+    return {
+        "clase": clase, "score": score, "ancho": ancho, "alto": alto,
+        "proporcion": round(proporcion, 3),
+        "masa_inferior": round(masa_inferior, 3),
+        "llega_borde_inferior": llega_borde,
+        "exige_ocultar_corte": clase == "busto",
+        "rank": score + min(20, alto // 100),
+    }
+
+
+def rankear_candidatos(candidatos: list[dict]) -> list[dict]:
+    """Cuerpo completo primero: titulo figura completa + resolucion."""
+    claves = ("full length", "full-length", "cuerpo completo", "standing", "de pie")
+    def puntos(c):
+        titulo = str(c.get("title", "")).casefold()
+        return (100 if any(k in titulo for k in claves) else 0) \
+            + min(40, int(c.get("height_real") or c.get("height") or 0) // 100) \
+            + (20 if int(c.get("height_real") or 1) > int(c.get("width_real") or 0) else 0)
+    return sorted(candidatos, key=puntos, reverse=True)
+
+
+def fondo_ok(ancho: int, alto: int, sha256: str = "", quemados: list[str] | None = None) -> dict:
+    lado = max(ancho, alto)
+    errores, avisos = [], []
+    if lado < FONDO_LADO_MIN:
+        avisos.append(f"fondo suave: lado mayor {lado}px < {FONDO_LADO_MIN}px")
+    if sha256 and quemados and sha256 in quemados:
+        errores.append("fondo placa reciclado de otro tema (quemado en banco)")
+    return {"ok": not errores, "nitido": lado >= FONDO_LADO_MIN,
+            "lado_mayor": lado, "errores": errores, "avisos": avisos}
+
+
+def hook_frame0(titulo: str | None, protagonista_pct: float,
+                protagonista_visible: bool = True) -> dict:
+    errores = []
+    if not titulo or len(titulo.strip()) < 3:
+        errores.append("frame0 sin titulo serif marfil arriba")
+    if not protagonista_visible:
+        errores.append("frame0 sin protagonista visible")
+    if protagonista_pct < 0.60:
+        errores.append(f"frame0 protagonista {protagonista_pct:.0%} < 60% del alto")
+    return {"ok": not errores, "errores": errores,
+            "titulo": titulo, "protagonista_pct": round(protagonista_pct, 3)}
+
+
+def gloria_ok(actor: dict) -> dict:
+    """Lugar en gloria: prohibida tarjeta rectangular con borde."""
+    errores = []
+    if actor.get("marco_rectangular") or actor.get("tarjeta"):
+        errores.append(f"gloria {actor.get('nombre','?')} con tarjeta rectangular")
+    return {"ok": not errores, "errores": errores}
+
+
+def puerta_qa(notas: list[float]) -> dict:
+    if not notas:
+        return {"promedio": 0, "veredicto": "BLOQUEADO", "errores": ["sin notas QA"]}
+    promedio = round(sum(notas) / len(notas), 1)
+    if min(notas) < 85 or promedio < 85:
+        veredicto = "BLOQUEADO"
+    elif promedio >= 90:
+        veredicto = "ORO"
+    else:
+        veredicto = "MEJORAR"
+    return {"promedio": promedio, "minima": min(notas), "veredicto": veredicto,
+            "notas": list(notas)}
+
+
+def recorte_impecable(png: str | pathlib.Path) -> dict:
+    """Regla dura 30 dic: TODO impecable y TODO recortado.
+
+    Rechaza pieza rectangular/tarjeta (alpha llena el bbox), borde blanco
+    o halo, fantasma (masa semitransparente) y recorte roto (sujeto
+    fragmentado en componentes separados). Sin impecable no hay render:
+    se cambia obra o Flow/HF declarado.
+    """
+    im = Image.open(png).convert("RGBA")
+    alpha = im.getchannel("A")
+    bbox = alpha.getbbox()
+    errores = []
+    if not bbox:
+        return {"impecable": False, "errores": ["recorte vacio sin sujeto"]}
+    x0, y0, x1, y1 = bbox
+    recorte = im.crop(bbox)
+    datos = list(recorte.getdata())
+    total = len(datos)
+    opacos = sum(1 for r, g, b, a in datos if a > 245)
+    semi = sum(1 for r, g, b, a in datos if 10 < a <= 245)
+    borde_blanco = sum(1 for r, g, b, a in datos
+                       if 10 < a <= 245 and r > 235 and g > 235 and b > 235)
+    relleno = opacos / total
+    if relleno > 0.92:
+        errores.append(f"pieza rectangular/tarjeta: alpha llena {relleno:.0%} del bbox")
+    if semi / total > 0.18:
+        errores.append(f"fantasma: {semi/total:.0%} de masa semitransparente")
+    if semi and borde_blanco / semi > 0.35:
+        errores.append(f"borde blanco/halo: ratio {borde_blanco/semi:.2f}")
+    # roto: componentes opacos separados (muestreo rejilla 200x200)
+    chico = alpha.crop(bbox).resize((200, 200)).point(lambda v: 255 if v > 128 else 0)
+    pix = chico.load(); vistos = set(); componentes = []
+    for yy in range(200):
+        for xx in range(200):
+            if pix[xx, yy] and (xx, yy) not in vistos:
+                pila, tam = [(xx, yy)], 0
+                while pila:
+                    cx, cy = pila.pop()
+                    if (cx, cy) in vistos or not (0 <= cx < 200 and 0 <= cy < 200) or not pix[cx, cy]:
+                        continue
+                    vistos.add((cx, cy)); tam += 1
+                    pila += [(cx+1, cy), (cx-1, cy), (cx, cy+1), (cx, cy-1)]
+                componentes.append(tam)
+    if componentes:
+        mayor = max(componentes); resto = sum(componentes) - mayor
+        if resto > 0.12 * sum(componentes):
+            errores.append(f"recorte roto: {len(componentes)} fragmentos, resto {resto/sum(componentes):.0%}")
+    return {"impecable": not errores, "errores": errores,
+            "relleno_bbox": round(relleno, 3),
+            "semi_ratio": round(semi / total, 3),
+            "componentes": len(componentes)}

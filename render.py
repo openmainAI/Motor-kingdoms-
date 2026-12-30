@@ -17,6 +17,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageEnhance, ImageFont
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import motor as motor_v6
 import qa_visual
+import urraca
+import timestamps_palabra
 
 W, H, FPS = 1080, 1920, 30
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
@@ -43,6 +45,12 @@ class Render:
             self.assets[res["nombre"]] = res["asset"]
             self.originales[res["nombre"]] = res.get("original") or res["asset"]
         self.cache, self.resize_cache, self.fondo_cache = {}, {}, {}
+        self.nombrados = {}
+        whisper = base / "whisper-palabras.json"
+        if whisper.exists():
+            palabras = timestamps_palabra.cargar_whisper_json(whisper)
+            self.nombrados = timestamps_palabra.nombrar(
+                palabras, list(self.assets.keys()))
 
     def img(self, path):
         if path not in self.cache:
@@ -69,15 +77,22 @@ class Render:
             im.putalpha(im.getchannel("A").point(lambda v: int(v * opacity)))
         canvas.alpha_composite(im, (round(x), round(y)))
 
-    def personaje(self, canvas, actor, t_local, dur):
+    def personaje(self, canvas, actor, t_local, dur, inicio=0):
         nombre, zona, anim = actor["nombre"], actor["pos"]["zona"], actor["animacion"]
         if nombre not in self.resize_cache:
             base = self.img(self.assets[nombre])
             bbox = base.getchannel("A").getbbox()
             self.resize_cache[nombre] = base.crop(bbox) if bbox else base
         im = self.resize_cache[nombre]
-        alto_base = 1344 if zona == "centro" else 1060  # 70% / 55% del alto
-        entrada = self.spring(t_local / 0.65)
+        if im.width / max(1, im.height) > 0.75:  # busto: recorte central, ocultar corte
+            margen = int(im.width * 0.15)
+            im = im.crop((margen, 0, im.width - margen, im.height))
+        alto_base = actor["pos"]["alto"]  # coreografia teatro motor: 70/65/60/45%
+        offset = 0 if actor.get("rol") == "protagonista" else max(
+            0.0, (self.nombrados.get(nombre) or inicio) - inicio)
+        if t_local < offset:
+            return {"nombre": nombre, "caja": {"x": 0, "y": 0, "ancho": 1, "alto": 1}}
+        entrada = self.spring((t_local - offset) / 0.65)
         punch = 1 + 0.035 * math.exp(-((t_local - dur * 0.55) ** 2) / 0.08)
         alto = round(alto_base * (0.86 + 0.14 * entrada) * punch
                      * (1 + 0.006 * math.sin(t_local * 2.2)))  # bob: nada quieto
@@ -86,36 +101,86 @@ class Render:
             self.resize_cache[clave] = im.resize(
                 (round(im.width * clave[1] / im.height), clave[1]), Image.LANCZOS)
         r = self.resize_cache[clave]
-        cx = {"centro": 540, "izquierda": 285, "derecha": 835}.get(zona, 540)
+        cx = actor["pos"]["x"] + actor["pos"]["ancho"] / 2
         if anim == "avanza":
             cx += round((1 - entrada) * 200)
         if anim in ("desplaza", "crece"):
             cx -= round((1 - entrada) * 120)
-        opacity = 1.0
+        opacity = actor.get("opacidad", 1.0)
         if actor.get("sale"):
             cx -= round(max(0, t_local - (dur - 1.4)) * 130)
             opacity = max(0.0, 1 - max(0, t_local - (dur - 1.2)) / 1.2)
-        pies = 1710 + round(7 * math.sin(t_local * 1.9))
-        sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
-        sombra.putalpha(r.getchannel("A").point(lambda v: int(v * 0.45))
-                        .filter(ImageFilter.GaussianBlur(14)))
-        self.paste(canvas, sombra, cx - r.width / 2 + 16, pies - r.height + 18, opacity)
+        clase = self.cache.get(("clase", nombre))
+        if clase is None:
+            try:
+                clase = urraca.clasificar_recorte(self.base / self.assets[nombre])["clase"]
+            except Exception:
+                clase = "medio_cuerpo"
+            self.cache[("clase", nombre)] = clase
+        pies = (1980 if clase == "busto" else 1710) + round(7 * math.sin(t_local * 1.9))
+        clave_s = ("sombra", nombre, r.size)
+        if clave_s not in self.cache:
+            sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
+            sombra.putalpha(r.getchannel("A").point(lambda v: int(v * 0.45))
+                            .filter(ImageFilter.GaussianBlur(14)))
+            self.cache[clave_s] = sombra
+        self.paste(canvas, self.cache[clave_s], cx - r.width / 2 + 16, pies - r.height + 18, opacity)
         self.paste(canvas, r, cx - r.width / 2, pies - r.height, opacity)
         return {"nombre": nombre, "caja": {"x": cx - r.width // 2, "y": pies - r.height,
                                            "ancho": r.width, "alto": r.height}}
 
-    def gloria(self, canvas, actor, t_local):
-        im = self.img(self.originales[actor["nombre"]]).convert("RGB")
-        ancho = 620
-        alto = min(round(im.height * ancho / im.width), 470)
+    def gloria(self, canvas, actor, t_local, inicio=0):
+        """Lugar en gloria TODO recortado: silueta/mascara suave, sin tarjeta."""
+        ruta = self.assets[actor["nombre"]]
+        if ("gloria", ruta) in self.cache:
+            im = self.cache[("gloria", ruta)]
+            ancho = 560
+            alto = min(round(im.height * ancho / im.width), 440)
+            ancho = round(im.width * alto / im.height)
+            entrada = self.spring((t_local - max(0.0, (self.nombrados.get(actor["nombre"]) or inicio) - inicio)) / 0.7) if t_local >= max(0.0, (self.nombrados.get(actor["nombre"]) or inicio) - inicio) else 0
+            if entrada == 0:
+                return
+            escala = 0.9 + 0.1 * entrada
+            clave_r = ("gloria_r", ruta, round(ancho * escala / 8) * 8)
+            if clave_r not in self.cache:
+                self.cache[clave_r] = im.resize((round(ancho * escala), round(alto * escala)), Image.LANCZOS)
+            r = self.cache[clave_r]
+            cx = 285 if actor["pos"]["zona"] in ("izquierda", "fondo-izquierda") else 795
+            cy = 520 + round(8 * math.sin(t_local * 1.6 + 1))
+            clave_s = ("gloria_sombra", ruta, r.size)
+            if clave_s not in self.cache:
+                sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
+                sombra.putalpha(r.getchannel("A").point(lambda v: int(v * 0.45)).filter(ImageFilter.GaussianBlur(14)))
+                self.cache[clave_s] = sombra
+            self.paste(canvas, self.cache[clave_s], cx - r.width / 2 + 14, cy - r.height / 2 + 16, min(1, entrada + 0.55))
+            self.paste(canvas, r, cx - r.width / 2, cy - r.height / 2, min(1, entrada + 0.55))
+            return
+        im = self.img(ruta)
+        if not ruta.lower().endswith(".png"):
+            im = im.convert("RGBA")
+            mascara = Image.new("L", im.size, 0)
+            ImageDraw.Draw(mascara).ellipse(
+                (im.width * 0.04, im.height * 0.04, im.width * 0.96, im.height * 0.96), fill=255)
+            im.putalpha(mascara.filter(ImageFilter.GaussianBlur(28)))
+        bbox = im.getchannel("A").getbbox()
+        if bbox:
+            im = im.crop(bbox)
+        self.cache[("gloria", ruta)] = im
+        ancho = 560
+        alto = min(round(im.height * ancho / im.width), 440)
         ancho = round(im.width * alto / im.height)
-        entrada = self.spring(t_local / 0.7)
+        offset = max(0.0, (self.nombrados.get(actor["nombre"]) or inicio) - inicio)
+        if t_local < offset:
+            return
+        entrada = self.spring((t_local - offset) / 0.7)
         escala = 0.9 + 0.1 * entrada
-        r = im.resize((round(ancho * escala), round(alto * escala)), Image.LANCZOS).convert("RGBA")
-        cx = 300 if actor["pos"]["zona"] == "izquierda" else 780
-        cy = 545 + round(8 * math.sin(t_local * 1.6 + 1))
-        marco = Image.new("RGBA", (r.width + 16, r.height + 16), (245, 238, 220, 255))
-        self.paste(canvas, marco, cx - marco.width / 2, cy - marco.height / 2, min(1, entrada + 0.55))
+        r = im.resize((round(ancho * escala), round(alto * escala)), Image.LANCZOS)
+        cx = 285 if actor["pos"]["zona"] in ("izquierda", "fondo-izquierda") else 795
+        cy = 520 + round(8 * math.sin(t_local * 1.6 + 1))
+        sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
+        sombra.putalpha(r.getchannel("A").point(lambda v: int(v * 0.45))
+                        .filter(ImageFilter.GaussianBlur(14)))
+        self.paste(canvas, sombra, cx - r.width / 2 + 14, cy - r.height / 2 + 16, min(1, entrada + 0.55))
         self.paste(canvas, r, cx - r.width / 2, cy - r.height / 2, min(1, entrada + 0.55))
 
     def titulo(self, canvas, texto, t_local):
@@ -156,10 +221,10 @@ class Render:
         canvas.paste(Image.new("RGBA", (W, H), (0, 0, 0, 150)), (0, 0), self.fondo_cache["vineta"])
         for actor in e["actores"]:
             if actor["tipo"] == "lugar":
-                self.gloria(canvas, actor, t_local)
+                self.gloria(canvas, actor, t_local, e["inicio"])
         for actor in e["actores"]:
             if actor["tipo"] == "personaje":
-                self.personaje(canvas, actor, t_local, dur)
+                self.personaje(canvas, actor, t_local, dur, e["inicio"])
         tit = next((a["titulo"] for a in e["actores"] if a["tipo"] == "titulo"), None)
         if tit:
             self.titulo(canvas, tit, t_local)
@@ -186,10 +251,25 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
                    for a in e["actores"] if a["tipo"] == "personaje"]
         if actores:
             notas.append(qa_visual.evaluar_escena(actores))
-    bloqueadas = [n for n in notas if n["veredicto"] == "BLOQUEADO"]
-    if bloqueadas:
-        return {"ok": False, "errores": [f"QA visual bloqueado: {n['errores']}" for n in bloqueadas],
-                "qa": notas}
+    puerta = urraca.puerta_qa([n["nota"] for n in notas])
+    if puerta["veredicto"] == "BLOQUEADO":
+        return {"ok": False, "errores": [f"puerta QA90 bloqueado: {puerta}"],
+                "qa": notas, "puerta_qa": puerta}
+    # hook frame 0 + todo impecable y todo recortado
+    e0 = timeline["escenas"][0]
+    tit0 = next((a["titulo"] for a in e0["actores"] if a["tipo"] == "titulo"), None)
+    prota0 = next((a for a in e0["actores"] if a["tipo"] == "personaje"), None)
+    hook = urraca.hook_frame0(tit0, (prota0["pos"]["alto"] / H) if prota0 else 0,
+                              prota0 is not None)
+    if not hook["ok"]:
+        return {"ok": False, "errores": hook["errores"], "hook_frame0": hook}
+    for res in inventory["resources"].values():
+        ruta = base / res["asset"]
+        if ruta.suffix.lower() == ".png":
+            imp = urraca.recorte_impecable(ruta)
+            if not imp["impecable"]:
+                return {"ok": False, "errores": [f"{res['nombre']}: recorte no impecable, "
+                        "cambiar obra o Flow/HF declarado: " + "; ".join(imp["errores"])]}
     os.environ["TMPDIR"] = os.path.expanduser("~/workspace/tmp-render")
     pathlib.Path(os.environ["TMPDIR"]).mkdir(parents=True, exist_ok=True)
     r = Render(base, timeline, inventory)
@@ -205,7 +285,8 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
     proc.wait()
     return {"ok": proc.returncode == 0, "salida": str(salida),
             "bytes": salida.stat().st_size if salida.exists() else 0,
-            "frames": total, "qa_notas": [n["nota"] for n in notas]}
+            "frames": total, "qa_notas": [n["nota"] for n in notas],
+            "puerta_qa": puerta, "hook_frame0": hook}
 
 
 def main() -> int:

@@ -83,3 +83,43 @@ def timestamps(mp3: str | pathlib.Path, recursos: list[str]) -> dict:
     except Exception as error:
         return {"fuente": "silencedetect-estimado", "hueco": str(error),
                 "inicios_frase": silencios(mp3), "nombrados_en": {}}
+
+
+def cargar_whisper_json(path: str | pathlib.Path) -> list[dict]:
+    """Palabras de un whisper-*.json ya generado (ruta local/Groq)."""
+    datos = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    return [{"palabra": w["word"].strip(), "inicio": w["start"], "fin": w["end"]}
+            for w in datos.get("words", [])]
+
+
+def reparto_por_palabras(texto_bloque: str, inicio: float, fin: float,
+                         recursos: list[str]) -> dict:
+    """Fallback sin Whisper: reparte el bloque por palabras del guion.
+
+    Estima el segundo en que se nombra cada recurso proporcional a su
+    posicion en el texto. Declarado estimado, no palabra exacta.
+    """
+    palabras = [norm(p).strip(".,;:¿?¡!") for p in texto_bloque.split()]
+    out = {}
+    for recurso in recursos:
+        clave = norm(recurso).split()[0]
+        if clave in palabras and palabras:
+            frac = palabras.index(clave) / len(palabras)
+            out[recurso] = round(inicio + frac * (fin - inicio), 3)
+        else:
+            out[recurso] = None
+    return out
+
+
+def desface(entradas: dict, nombrados: dict) -> dict:
+    """Desface entrada-nombre por recurso; meta <0.2s."""
+    out, maximo = {}, 0.0
+    for recurso, t_entrada in entradas.items():
+        t_nombre = nombrados.get(recurso)
+        if t_nombre is None:
+            out[recurso] = None
+            continue
+        d = round(abs(t_entrada - t_nombre), 3)
+        out[recurso] = d
+        maximo = max(maximo, d)
+    return {"por_recurso": out, "maximo": maximo, "meta_0_2s": maximo < 0.2}

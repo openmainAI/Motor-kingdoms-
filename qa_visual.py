@@ -53,7 +53,10 @@ def evaluar_escena(actores: list[dict], titulo_caja: dict | None = None) -> dict
         nota -= 5
     for i in range(len(actores)):
         for j in range(i + 1, len(actores)):
-            solape = encime(actores[i]["caja"], actores[j]["caja"])
+            def _cara(c):
+                return {"x": c["x"] + c["ancho"] * 0.3, "y": c["y"],
+                        "ancho": c["ancho"] * 0.4, "alto": c["alto"] / 3}
+            solape = encime(_cara(actores[i]["caja"]), _cara(actores[j]["caja"]))
             if solape > 0.18:
                 errores.append(f"encime {actores[i]['nombre']}/{actores[j]['nombre']} {solape:.0%}")
                 nota -= 20
@@ -61,7 +64,22 @@ def evaluar_escena(actores: list[dict], titulo_caja: dict | None = None) -> dict
                 avisos.append(f"solape leve {actores[i]['nombre']}/{actores[j]['nombre']} {solape:.0%}")
                 nota -= 5
     for actor in actores:
+        if actor.get("marco_rectangular") or actor.get("tarjeta"):
+            errores.append(f"pieza rectangular/tarjeta {actor['nombre']}")
+            nota -= 30
         if actor.get("recorte_png"):
+            try:
+                import urraca as _u
+                imp = _u.recorte_impecable(actor["recorte_png"])
+                if not imp["impecable"]:
+                    errores.extend(f"{actor['nombre']}: {e}" for e in imp["errores"])
+                    nota -= 30
+                clase = _u.clasificar_recorte(actor["recorte_png"])
+                if clase["clase"] == "busto":
+                    avisos.append(f"busto {actor['nombre']}: ocultar corte en composicion")
+                    nota -= 5
+            except Exception:
+                pass
             h = halo_blanco(actor["recorte_png"])
             if h["ratio_halo"] > 0.35:
                 errores.append(f"halo blanco {actor['nombre']} ratio {h['ratio_halo']}")

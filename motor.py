@@ -26,7 +26,7 @@ CANVAS_HEIGHT = 1920
 # Main content classes remain personaje and objeto; lugar is a background-plane
 # subtype and effects/background/title remain composition primitives.
 TIPO: dict[str, tuple[int, int, int]] = {
-    "personaje": (3, 1250, 760),
+    "personaje": (3, 1344, 620),  # protagonista 70% alto, base Urraca
     "lugar": (1, 700, 1400),
     "objeto": (4, 350, 520),
     "efecto": (5, 500, 1080),
@@ -426,28 +426,53 @@ def _keyframes(
 def _layout_characters(
     state: dict[tuple[str, str], dict[str, Any]],
 ) -> None:
-    """Assign non-overlapping, bounded horizontal slots to active characters."""
+    """Coreografia de teatro base Urraca v03.
+
+    Protagonista (primero en entrar) centro 70% solo; al entrar rival se
+    desplaza a izquierda 65% y rival derecha 60% grande. Secundarios se
+    apartan al centro-fondo 45% con opacidad menor. Nada acumulado chico,
+    cajas sin encime y dentro del lienzo. Cada bloque el motor marca
+    movimiento en keyframes de quien entra, se desplaza o escala.
+    """
     characters = [actor for actor in state.values() if actor["tipo"] == "personaje"]
-    if len(characters) < 2:
-        for actor in characters:
-            pos = actor["pos"]
-            pos["x"] = max(0, min(CANVAS_WIDTH - pos["ancho"], pos["x"]))
+    if not characters:
         return
-
-    characters.sort(key=lambda actor: (actor["pos"]["x"], actor["nombre"].casefold()))
-    margin, gap = 20, 24
-    slot_width = (CANVAS_WIDTH - 2 * margin - gap * (len(characters) - 1)) / len(characters)
-    for index, actor in enumerate(characters):
+    roles = ["protagonista", "rival"] + ["secundario"] * max(0, len(characters) - 2)
+    for actor, rol in zip(characters, roles):
+        actor["rol"] = rol
+    if len(characters) == 1:
+        plan = [(1344, 540, 620, 1.0, "centro")]
+    elif len(characters) == 2:
+        plan = [(1248, 280, 500, 1.0, "izquierda"),
+                (1152, 815, 470, 1.0, "derecha")]
+    else:
+        hay_busto = any(a["pos"]["ancho"] / max(1, a["pos"]["alto"]) > 0.75
+                        for a in characters)
+        if hay_busto:  # teatro busto: prota/rival grandes, secundario fondo
+            plan = [(1248, 340, 520, 1.0, "izquierda"),
+                    (1152, 820, 460, 1.0, "derecha")] + \
+                   [(864, 560, 260, 0.82, "centro")] * (len(characters) - 2)
+        else:
+            plan = [(1248, 225, 380, 1.0, "izquierda"),
+                    (1152, 855, 380, 1.0, "derecha")] + \
+                   [(864, 540, 240, 0.82, "centro")] * (len(characters) - 2)
+    for actor, (alto_obj, cx, ancho_max, opacidad, zona) in zip(characters, plan):
         pos = actor["pos"]
-        if pos["ancho"] > slot_width:
-            factor = slot_width / pos["ancho"]
-            pos["ancho"] = int(math.floor(slot_width))
-            pos["alto"] = max(1, int(round(pos["alto"] * factor)))
-            pos["escala"] = round(pos["escala"] * factor, 4)
-            pos["y"] = CANVAS_HEIGHT - 140 - pos["alto"]
-        pos["x"] = int(round(margin + index * (slot_width + gap) + (slot_width - pos["ancho"]) / 2))
-        pos["zona"] = "izquierda" if index == 0 else "derecha" if index == len(characters) - 1 else "centro"
-
+        ratio = pos["ancho"] / max(1, pos["alto"])
+        if ratio > 0.75:  # busto: recorte central 70%, hombros pueden solapar, caras no
+            ratio *= 0.7
+            ancho_max = int(ancho_max * 1.35)
+            cx = 360 if actor.get("rol") == "protagonista" and len(characters) > 1 else cx
+        alto = alto_obj
+        ancho = int(round(alto * ratio))
+        if ancho > ancho_max:
+            ancho = ancho_max
+            alto = int(round(ancho / max(0.01, ratio)))
+        pos["ancho"], pos["alto"] = ancho, alto
+        pos["x"] = max(0, min(CANVAS_WIDTH - ancho, cx - ancho // 2))
+        pos["y"] = CANVAS_HEIGHT - 140 - alto
+        pos["zona"] = zona
+        actor["opacidad"] = opacidad
 
 def coreografiar(
     bloques: list[dict[str, Any]],
@@ -492,6 +517,15 @@ def coreografiar(
             }
             calls_by_key[key] = call
 
+        # Teatro Urraca: personaje no llamado en el bloque sale de escena
+        # (protagonista, primero en entrar, queda siempre).
+        llamados = {k for k in calls_by_key if k[0] == "personaje"}
+        personajes_estado = [k for k in state if k[0] == "personaje"]
+        if llamados and personajes_estado:
+            protagonista = personajes_estado[0]
+            for key in personajes_estado:
+                if key != protagonista and key not in llamados:
+                    state.pop(key, None)
         _layout_characters(state)
 
         for key, actor in state.items():
@@ -508,11 +542,16 @@ def coreografiar(
                 )
 
         actors_snapshot = json.loads(json.dumps(list(state.values()), ensure_ascii=False))
+        def _cara(pos):
+            return {"x": pos["x"] + pos["ancho"] * 0.3, "y": pos["y"],
+                    "ancho": pos["ancho"] * 0.4, "alto": pos["alto"] / 3, "z": pos["z"]}
         collisions = [
             [a["nombre"], b["nombre"]]
             for index, a in enumerate(actors_snapshot)
             for b in actors_snapshot[index + 1:]
-            if encime(a["pos"], b["pos"])
+            if (encime(_cara(a["pos"]), _cara(b["pos"]))
+                if a["tipo"] == b["tipo"] == "personaje"
+                else encime(a["pos"], b["pos"]))
         ]
         escenas.append({
             "inicio": block["inicio"],
