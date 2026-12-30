@@ -15,11 +15,11 @@ from __future__ import annotations
 import unicodedata
 
 ESTILOS_VALIDOS = {"oleo_museo", "pintura_historica", "representacion_epoca",
-                   "flow_declarado", "hf_declarado"}
+                   "flow_declarado", "hf_declarado", "generado_declarado"}
 ESTILOS_PROHIBIDOS = {"vector", "vector_moderno", "foto_moderna",
                       "foto", "digital_moderno", "fondo_azul_digital",
                       "ilustracion_moderna", "render_3d", "stock"}
-GENERADOS = {"flow_declarado", "hf_declarado"}
+GENERADOS = {"flow_declarado", "hf_declarado", "generado_declarado"}
 # alias historicos aceptados solo si declaran oleo/epoca sin ambiguedad
 ALIAS = {"oleo": "oleo_museo", "oil": "oleo_museo",
          "oil_on_canvas": "oleo_museo", "pintura": "pintura_historica",
@@ -138,8 +138,9 @@ import hashlib
 import pathlib
 
 SOURCE_KINDS = {"museum_oil", "google_flow_oil", "hf_oil",
-                "historical_painting", "period_representation"}
-GENERATED_KINDS = {"google_flow_oil", "hf_oil"}
+                "historical_painting", "period_representation",
+                "generated_oil_declared"}
+GENERATED_KINDS = {"google_flow_oil", "hf_oil", "generated_oil_declared"}
 FONDO_LADO_MIN = 1920
 
 
@@ -166,11 +167,18 @@ def _contrato_errores(nombre, contrato, asset, base):
         errores.append(f"{nombre}: source_kind '{kind}' no autorizado "
                        f"para oleo {sorted(SOURCE_KINDS)}")
     elif kind in GENERATED_KINDS:
-        for campo in ("provider", "prompt_sha256", "generation_declared"):
+        # generated_oil_declared: aportado por Alejandro, herramienta no
+        # confirmada; se declara generado sin inventar Flow/HF y se
+        # vincula a la referencia de epoca por SHA.
+        campos = (("provider", "generation_declared", "reference_sha256")
+                  if kind == "generated_oil_declared" else
+                  ("provider", "prompt_sha256", "generation_declared"))
+        for campo in campos:
             if not contrato.get(campo):
                 errores.append(f"{nombre}: generado sin {campo} declarado")
-        esperado = "Google Flow" if kind == "google_flow_oil" else "Hugging Face"
-        if contrato.get("provider") != esperado:
+        esperado = {"google_flow_oil": "Google Flow",
+                    "hf_oil": "Hugging Face"}.get(kind)
+        if esperado and contrato.get("provider") != esperado:
             errores.append(f"{nombre}: provider debe ser {esperado} para {kind}")
     else:
         for campo in ("medium", "source_url", "rights_status"):

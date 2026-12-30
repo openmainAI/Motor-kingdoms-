@@ -46,3 +46,12 @@ cinematografico, textura pictorica autentica, iluminacion natural,
 colorimetria equilibrada, arquitectura y vestuario coherentes,
 composicion monumental documental. Flow pasa QA antes de entrar.
 Nunca sustituir en silencio por generica, foto moderna o render digital.
+
+## Narracion visual inteligente (Alejandro 30 dic 2026, 4:21 pm)
+Motor muy inteligente: cuerpo completo NO es regla, depende del guion.
+Se llama lo mencionado al nombrarlo: trono, reinos, banderas, caballos,
+escudos, pueblos, batallas, paisajes. Si el guion habla de territorio
+amplio (ej. rey de Europa y Africa), el mapa entra dando detalles en
+ese momento. Ciudad que no esta a nivel de la obra se edita hasta
+igualarla: detalle, luz, color, escala e integracion. Cada elemento
+con funcion narrativa, nunca plantilla.
