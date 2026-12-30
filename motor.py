@@ -541,6 +541,8 @@ def coreografiar(
                     block, current_call, actor["pos"], previous if moved else None
                 )
 
+        for key, actor in state.items():
+            actor["llamado_en_escena"] = key in calls_by_key
         actors_snapshot = json.loads(json.dumps(list(state.values()), ensure_ascii=False))
         def _cara(pos):
             return {"x": pos["x"] + pos["ancho"] * 0.3, "y": pos["y"],

@@ -1,0 +1,44 @@
+# ESTADO Motor Kingdoms v6
+
+Actualizado: 30 dic 2026. Base: Urraca v03 dorado. Regla dura: TODO
+impecable y TODO recortado, inventario completo o no hay render, sin
+visto de Alejandro no se publica.
+
+## Que hace cada pieza
+- `preparador.py`: busca en Met, Cleveland, Art Institute of Chicago,
+  Smithsonian, Rijksmuseum y Commons con filtro de identidad exacta,
+  descarga, recorta rembg, banco con quemados. Sin pintura exacta tras
+  2 rondas: Google Flow o HF declarado generado, nunca museo.
+- `motor.py`: guion VOZ/LLAMA -> timeline validado con coreografia de
+  teatro Urraca y keyframes por actor. Bloquea inventario incompleto.
+- `sincronizador.py`: registro por aparicion contra la voz Whisper,
+  nombres completos y alias, menciones repetidas en orden. Sin Whisper:
+  estimado declarado. Entrada obligatoria sin tiempo bloquea.
+- `director_visual.py`: plan por acontecimiento, obligatorios,
+  complementarios con funcion (heraldica, profundidad, objeto primer
+  plano), evolucion del protagonista. Salida plan-visual.json.
+- `render.py`: ejecuta timeline + keyframes interpolados + objeto +
+  sincronizacion + plan visual = mp4 1080x1920 30fps.
+- `qa_visual.py`: nota geometrica por escena (subnota).
+- `qa_postrender.py`: QA sobre frames reales del mp4, nota por escena,
+  promedio >=90 oro, ninguna <85, bloqueo si falta recurso.
+
+## Como correr
+    .venv-kingdoms-assets/bin/python -m unittest discover -p 'test_*.py'
+    .venv-kingdoms-assets/bin/python render.py producciones/<prod> \
+      --voz producciones/<prod>/voz.mp3 \
+      --salida producciones/<prod>/reel.mp4 --duracion <segundos>
+
+## Producciones
+- Boabdil v01/v02/v03: borradores sin publicar, v03 8.6/10 honesto.
+- Boabdil v04: con sincronizador, objeto escudo Reyes Catolicos
+  1492-1504 CC BY-SA 3.0, director visual y QA post-render.
+- Juana v04: bloqueada inventario 1/5 exacto, huecos Flow/HF pendientes.
+- Banco: indice en banco/indice.json (solo indice en repo, assets en VM).
+
+## Huecos declarados
+- Europeana/Harvard sin clave en env. Art Institute of Chicago 403
+  desde IP de la VM. Groq Whisper dio 403 en una prueba y funciono en
+  Boabdil; fallback estimado declarado cuando cae.
+- Retratos Boabdil/Isabel/Fernando son busto, no cuerpo completo.
+- Voz oficial: Speechify Guille es-ES simba-3.5.

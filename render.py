@@ -19,6 +19,9 @@ import motor as motor_v6
 import qa_visual
 import urraca
 import timestamps_palabra
+import sincronizador
+import director_visual
+import qa_postrender
 
 W, H, FPS = 1080, 1920, 30
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
@@ -37,9 +40,44 @@ def gate_inventario(inventory: dict) -> list[str]:
     return errores
 
 
+def interpolar_keyframes(keyframes, t):
+    """Interpola x/y/escala/opacidad entre keyframes del motor.
+
+    Movimiento continuo sin saltos entre escenas: el estado en el fin de
+    una escena es el inicio de la siguiente porque ambos salen de la
+    misma lista de keyframes del actor.
+    """
+    if not keyframes:
+        return None
+    kfs = sorted(keyframes, key=lambda k: k["t"])
+    if t <= kfs[0]["t"]:
+        return dict(kfs[0])
+    if t >= kfs[-1]["t"]:
+        return dict(kfs[-1])
+    for a, b in zip(kfs, kfs[1:]):
+        if a["t"] <= t <= b["t"]:
+            span = max(1e-6, b["t"] - a["t"])
+            u = (t - a["t"]) / span
+            easing = b.get("easing", "ease-out")
+            if easing == "ease-in":
+                u = u * u
+            elif easing == "ease-in-out":
+                u = u * u * (3 - 2 * u)
+            else:
+                u = 1 - (1 - u) ** 2
+            return {k: (a[k] + (b[k] - a[k]) * u if isinstance(a.get(k), (int, float))
+                        else b.get(k)) for k in ("t", "x", "y", "escala", "opacidad")}
+    return dict(kfs[-1])
+
+
 class Render:
-    def __init__(self, base: pathlib.Path, timeline: dict, inventory: dict):
+    def __init__(self, base: pathlib.Path, timeline: dict, inventory: dict,
+                 sincronizacion: dict | None = None, plan_visual: dict | None = None):
         self.base, self.timeline = base, timeline
+        self.plan_visual = plan_visual or {"escenas": []}
+        self.entradas = {(a["escena"], a["entidad"]): a["entrada_visual"]
+                         for a in (sincronizacion or {}).get("apariciones", [])
+                         if a.get("entrada_visual") is not None}
         self.assets, self.originales = {}, {}
         for res in inventory["resources"].values():
             self.assets[res["nombre"]] = res["asset"]
@@ -77,7 +115,11 @@ class Render:
             im.putalpha(im.getchannel("A").point(lambda v: int(v * opacity)))
         canvas.alpha_composite(im, (round(x), round(y)))
 
-    def personaje(self, canvas, actor, t_local, dur, inicio=0):
+    def estado_actor(self, actor, t_abs):
+        """Estado interpolado de keyframes del motor en t_abs."""
+        return interpolar_keyframes(actor.get("keyframes") or [], t_abs)
+
+    def personaje(self, canvas, actor, t_local, dur, inicio=0, escena_idx=0):
         nombre, zona, anim = actor["nombre"], actor["pos"]["zona"], actor["animacion"]
         if nombre not in self.resize_cache:
             base = self.img(self.assets[nombre])
@@ -88,8 +130,13 @@ class Render:
             margen = int(im.width * 0.15)
             im = im.crop((margen, 0, im.width - margen, im.height))
         alto_base = actor["pos"]["alto"]  # coreografia teatro motor: 70/65/60/45%
+        if actor.get("rol") == "protagonista" and escena_idx < len(self.plan_visual["escenas"]):
+            alto_base = round(alto_base * self.plan_visual["escenas"][escena_idx]
+                              ["evolucion_protagonista"]["escala"])
+        entrada_sync = self.entradas.get((escena_idx, nombre))
         offset = 0 if actor.get("rol") == "protagonista" else max(
-            0.0, (self.nombrados.get(nombre) or inicio) - inicio)
+            0.0, (entrada_sync if entrada_sync is not None
+                  else (self.nombrados.get(nombre) or inicio)) - inicio)
         if t_local < offset:
             return {"nombre": nombre, "caja": {"x": 0, "y": 0, "ancho": 1, "alto": 1}}
         entrada = self.spring((t_local - offset) / 0.65)
@@ -102,6 +149,9 @@ class Render:
                 (round(im.width * clave[1] / im.height), clave[1]), Image.LANCZOS)
         r = self.resize_cache[clave]
         cx = actor["pos"]["x"] + actor["pos"]["ancho"] / 2
+        estado = self.estado_actor(actor, inicio + t_local)
+        if estado:  # keyframes del motor mandan el desplazamiento continuo
+            cx += estado["x"] - actor["pos"]["x"]
         if anim == "avanza":
             cx += round((1 - entrada) * 200)
         if anim in ("desplaza", "crece"):
@@ -183,6 +233,47 @@ class Render:
         self.paste(canvas, sombra, cx - r.width / 2 + 14, cy - r.height / 2 + 16, min(1, entrada + 0.55))
         self.paste(canvas, r, cx - r.width / 2, cy - r.height / 2, min(1, entrada + 0.55))
 
+    def objeto(self, canvas, actor, t_local, dur, inicio=0, escena_idx=0):
+        """Objeto (escudo/espada/estandarte): entrada sincronizada,
+        primer plano lateral sin tapar caras, punch-zoom de enfasis y
+        salida al final del bloque. Ninguna llamada LLAMA ignorada."""
+        nombre = actor["nombre"]
+        entrada_sync = self.entradas.get((escena_idx, nombre))
+        offset = max(0.0, (entrada_sync if entrada_sync is not None else inicio) - inicio)
+        if t_local < offset:
+            return None
+        im = self.img(self.assets[nombre])
+        bbox = im.getchannel("A").getbbox()
+        if bbox:
+            im = im.crop(bbox)
+        entrada = self.spring((t_local - offset) / 0.6)
+        punch = 1 + 0.09 * math.exp(-((t_local - offset - 0.8) ** 2) / 0.12)
+        alto = round(430 * (0.82 + 0.18 * entrada) * punch
+                     * (1 + 0.008 * math.sin(t_local * 2.0)))
+        clave = ("objeto", nombre, round(alto / 8) * 8)
+        if clave not in self.resize_cache:
+            self.resize_cache[clave] = im.resize(
+                (round(im.width * clave[2] / im.height), clave[2]), Image.LANCZOS)
+        r = self.resize_cache[clave]
+        cx = 795 if actor["pos"]["zona"] != "izquierda" else 285
+        estado = self.estado_actor(actor, inicio + t_local)
+        if estado:
+            cx += max(-120, min(120, estado["x"] - actor["pos"]["x"]))
+        cy = 1080 + round(9 * math.sin(t_local * 1.7))
+        opacity = min(1.0, entrada + 0.4)
+        if t_local > dur - 0.7:  # salida suave
+            opacity *= max(0.0, (dur - t_local) / 0.7)
+        clave_s = ("objeto_sombra", nombre, r.size)
+        if clave_s not in self.cache:
+            sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
+            sombra.putalpha(r.getchannel("A").point(lambda v: int(v * 0.5))
+                            .filter(ImageFilter.GaussianBlur(16)))
+            self.cache[clave_s] = sombra
+        self.paste(canvas, self.cache[clave_s], cx - r.width / 2 + 15, cy - r.height / 2 + 18, opacity)
+        self.paste(canvas, r, cx - r.width / 2, cy - r.height / 2, opacity)
+        return {"nombre": nombre, "caja": {"x": cx - r.width // 2, "y": cy - r.height // 2,
+                                           "ancho": r.width, "alto": r.height}}
+
     def titulo(self, canvas, texto, t_local):
         size = 74 if len(texto) <= 14 else 58
         font = ImageFont.truetype(FONT, size)
@@ -220,11 +311,16 @@ class Render:
                                                     lambda v: 255 - v)
         canvas.paste(Image.new("RGBA", (W, H), (0, 0, 0, 150)), (0, 0), self.fondo_cache["vineta"])
         for actor in e["actores"]:
-            if actor["tipo"] == "lugar":
+            # lugar/objeto solo actuan en escenas donde fueron llamados
+            # (keyframes en la escena); no persisten como pegatina
+            if actor["tipo"] == "lugar" and actor.get("llamado_en_escena"):
                 self.gloria(canvas, actor, t_local, e["inicio"])
         for actor in e["actores"]:
             if actor["tipo"] == "personaje":
-                self.personaje(canvas, actor, t_local, dur, e["inicio"])
+                self.personaje(canvas, actor, t_local, dur, e["inicio"], idx)
+        for actor in e["actores"]:
+            if actor["tipo"] == "objeto" and actor.get("llamado_en_escena"):
+                self.objeto(canvas, actor, t_local, dur, e["inicio"], idx)
         tit = next((a["titulo"] for a in e["actores"] if a["tipo"] == "titulo"), None)
         if tit:
             self.titulo(canvas, tit, t_local)
@@ -270,9 +366,14 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
             if not imp["impecable"]:
                 return {"ok": False, "errores": [f"{res['nombre']}: recorte no impecable, "
                         "cambiar obra o Flow/HF declarado: " + "; ".join(imp["errores"])]}
+    sincronizacion = sincronizador.cargar_o_generar(base, guion, inventory, duracion, voz)
+    if sincronizacion["errores"]:
+        return {"ok": False, "errores": sincronizacion["errores"],
+                "sincronizacion": sincronizacion}
+    plan_visual = director_visual.guardar(base, guion, inventory)
     os.environ["TMPDIR"] = os.path.expanduser("~/workspace/tmp-render")
     pathlib.Path(os.environ["TMPDIR"]).mkdir(parents=True, exist_ok=True)
-    r = Render(base, timeline, inventory)
+    r = Render(base, timeline, inventory, sincronizacion, plan_visual)
     total = round(duracion * FPS)
     cmd = ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-i", str(voz),
@@ -283,10 +384,19 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
         proc.stdin.write(r.frame(n / FPS).tobytes())
     proc.stdin.close()
     proc.wait()
-    return {"ok": proc.returncode == 0, "salida": str(salida),
-            "bytes": salida.stat().st_size if salida.exists() else 0,
-            "frames": total, "qa_notas": [n["nota"] for n in notas],
-            "puerta_qa": puerta, "hook_frame0": hook}
+    if proc.returncode != 0 or not salida.exists():
+        return {"ok": False, "errores": ["ffmpeg fallo en render"]}
+    qa_post = qa_postrender.evaluar_mp4(
+        salida, timeline, sincronizacion, inventory, base,
+        nota_geometrica=[n["nota"] for n in notas])
+    (base / "qa-postrender.json").write_text(
+        json.dumps(qa_post, indent=2, ensure_ascii=False), encoding="utf-8")
+    return {"ok": qa_post["veredicto"] != "BLOQUEADO", "salida": str(salida),
+            "bytes": salida.stat().st_size, "frames": total,
+            "qa_notas": [n["nota"] for n in notas], "puerta_qa": puerta,
+            "hook_frame0": hook, "sincronizacion_fuente": sincronizacion["fuente"],
+            "sincronizacion_estimada": sincronizacion["estimado"],
+            "qa_postrender": qa_post}
 
 
 def main() -> int:

@@ -1,0 +1,125 @@
+{
+  "version": "1.0.0",
+  "assets": [
+    {
+      "recurso": "Carlos",
+      "obra": "Carlos V sentado, Tiziano",
+      "autor": "Tiziano Vecellio",
+      "licencia": "CC BY 4.0",
+      "fuente_url": "https://commons.wikimedia.org/wiki/File:Charles_V,_Holy_Roman_Emperor_-_Titian.jpg",
+      "sha256": "22a9fc30d83677cf079ebaddad4094cf404f306b04823eaaf3249e9e8d4e9d2a",
+      "archivo": "banco/carlos-22a9fc30d8.jpeg",
+      "bytes": 2149489,
+      "usado_en": []
+    },
+    {
+      "recurso": "Carlos",
+      "obra": "Carlos V en Mühlberg, Tiziano (Prado)",
+      "autor": "Tiziano Vecellio",
+      "licencia": "Public domain",
+      "fuente_url": "https://commons.wikimedia.org/wiki/File:Carlos_V_en_M%C3%BChlberg,_by_Titian,_from_Prado_in_Google_Earth.jpg",
+      "sha256": "b911b39bb7e864d9d635bab2564c4cb666614281f73fca8b96d7256367abaabe",
+      "archivo": "banco/carlos-b911b39bb7.jpeg",
+      "bytes": 1101485,
+      "usado_en": []
+    },
+    {
+      "recurso": "Urraca",
+      "obra": "Doña Urraca, retrato imaginario",
+      "autor": "Carlos Múgica",
+      "licencia": "NO VERIFICADO",
+      "fuente_url": "https://www.museodelprado.es/en/the-collection/art-work/doa-urraca/e0c9dcad-90e2-4951-b888-434bc6757622",
+      "sha256": "957fa6f3d4afddecae24fdd9363599daf816ebb25b89c67459c91618e4437114",
+      "archivo": "banco/urraca-957fa6f3d4.png",
+      "bytes": 3614292,
+      "usado_en": [
+        "urraca-v03"
+      ]
+    },
+    {
+      "recurso": "Alfonso",
+      "obra": "Alfonso I de Aragón, Pradilla 1879",
+      "autor": "Francisco Pradilla",
+      "licencia": "NO VERIFICADO",
+      "fuente_url": "https://commons.wikimedia.org/wiki/File:Alfonso_I_de_Arag%C3%B3n_por_Pradilla_(1879).jpg",
+      "sha256": "ba2b40cd144bf55786dbe50d903fe0d57e0dde0cce08a27339911fd5747ed3fd",
+      "archivo": "banco/alfonso-ba2b40cd14.png",
+      "bytes": 603810,
+      "usado_en": [
+        "urraca-v03"
+      ]
+    },
+    {
+      "recurso": "León",
+      "obra": "Castillo de León, Flow declarado generado",
+      "autor": "Google Flow",
+      "licencia": "generado declarado",
+      "fuente_url": "NO VERIFICADO",
+      "sha256": "2a8f91f8b6b8ca382146ab95775901eb1c0e3e703582d78bcbca07315b5cf983",
+      "archivo": "banco/leon-2a8f91f8b6.png",
+      "bytes": 748546,
+      "usado_en": [
+        "urraca-v03"
+      ]
+    },
+    {
+      "recurso": "Castilla",
+      "obra": "Castillo de Castilla, Flow declarado generado",
+      "autor": "Google Flow",
+      "licencia": "generado declarado",
+      "fuente_url": "NO VERIFICADO",
+      "sha256": "25eec5c4324e9e3b435d25c69513098513ba6e3f9068c5a25ce2989a2d3f16d1",
+      "archivo": "banco/castilla-25eec5c432.png",
+      "bytes": 1067222,
+      "usado_en": [
+        "urraca-v03"
+      ]
+    },
+    {
+      "recurso": "Placa",
+      "obra": "Placa fondo palacio Urraca",
+      "autor": "NO VERIFICADO",
+      "licencia": "NO VERIFICADO",
+      "fuente_url": "NO VERIFICADO",
+      "sha256": "8d08f830a3075846f04e51f7fde38439975b427f4681c08d4de7eea1d94296c2",
+      "archivo": "banco/placa-8d08f830a3.jpg",
+      "bytes": 541119,
+      "usado_en": [
+        "urraca-v03"
+      ]
+    },
+    {
+      "recurso": "Felipe IV",
+      "obra": "Felipe IV de castaño y plata, cuerpo entero, National Gallery Londres NG1129",
+      "autor": "Diego Velázquez",
+      "licencia": "Public domain",
+      "fuente_url": "https://commons.wikimedia.org/wiki/File:Felipe_IV_de_casta%C3%B1o_y_plata,_by_Diego_Vel%C3%A1zquez.jpg",
+      "sha256": "4e4a76d37cef9be98e60312dfe27496dc4f86c5d5f3da9d9420f1cf963269633",
+      "archivo": "banco/felipe-iv/felipe-iv-castano-plata.jpg",
+      "bytes": 11565777,
+      "usado_en": []
+    },
+    {
+      "recurso": "Felipe IV",
+      "obra": "Felipe IV en Fraga 1644, tres cuartos, Frick Collection",
+      "autor": "Diego Velázquez",
+      "licencia": "Public domain",
+      "fuente_url": "https://commons.wikimedia.org/wiki/File:Philip_IV_of_Spain_-_Vel%C3%A1zquez_1644.jpg",
+      "sha256": "0e6a19a038451c003ec17408cb2e5cc366622e292669513822bc839208db8d5a",
+      "archivo": "banco/felipe-iv/felipe-iv-fraga-1644.jpg",
+      "bytes": 6570451,
+      "usado_en": []
+    },
+    {
+      "recurso": "Felipe IV",
+      "obra": "Felipe IV a caballo, Prado P001178",
+      "autor": "Diego Velázquez",
+      "licencia": "Public domain",
+      "fuente_url": "https://commons.wikimedia.org/wiki/File:Diego_Vel%C3%A1zquez_053.jpg",
+      "sha256": "d817a715ed04f1e27eb43a0a9dd28e7d225c699ce94418d51dc58c0ea99814e5",
+      "archivo": "banco/felipe-iv/felipe-iv-caballo.jpg",
+      "bytes": 4438088,
+      "usado_en": []
+    }
+  ]
+}
