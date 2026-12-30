@@ -19,8 +19,8 @@ no merge a `main`, no publicar.
   sin audio/archivo/metadata.
 - `render.py`: escribe `qa-tecnico.json`; `ok=true` solo si
   qa_postrender ORO y qa_tecnico pasa.
-- Workflow `.github/workflows/qa-tecnico.yml`: NO incorporado todavía
-  (ver hueco Actions abajo).
+- Workflow `.github/workflows/qa-tecnico.yml`: creado en `motor-v6`
+  (ver estado Actions abajo).
 
 ## Evidencia Muse VM 2026-12-30
 - `python -m unittest -v test_qa_tecnico`: 15/15 OK en 6.786 s.
@@ -31,18 +31,19 @@ no merge a `main`, no publicar.
   (-19..-14 y -1.0) que QA local (-30..-12 y -0.5); módulo independiente
   evita duplicar QA visual/semántico en qa_postrender.
 
-## Hueco GitHub Actions 2026-12-30 5:41 pm CST
+## Estado GitHub Actions 2026-12-30 5:56 pm CST
 - Workflow exacto del paquete: 978 bytes, sha256
   `c06fec5073db4e66fa61c7760442c44d94698b15162261ef68fcafa2d9eab65a`.
-- Intento de incorporarlo a `motor-v6` con la integración GitHub:
-  HTTP 403 `Resource not accessible by integration` al crear
-  `.github/workflows/qa-tecnico.yml`. La App no tiene permiso workflows.
-- GitHub no reconoce el workflow en la rama y no hay run de Actions
-  que reportar. CI sigue pendiente, no se afirma PASS de CI.
-- Desbloqueo: crear el archivo en GitHub web sobre `motor-v6` con el
-  contenido exacto del paquete, o conceder permiso workflows a la App.
-  Al incorporarlo, el push a `motor-v6` debe disparar el job
-  `qa-tecnico` (checkout, Python 3.12, ffmpeg, unittest, py_compile).
+- Incorporación previa con la integración GitHub: HTTP 403
+  `Resource not accessible by integration` (App sin permiso workflows).
+- Workflow creado después en GitHub web sobre `motor-v6`, commit
+  `dd41560152bfa76e2233cc5ede9a3fca5cd7b5e4`
+  (ci: agregar QA tecnico MP4 Kingdoms).
+- Run disparado por push:
+  https://github.com/openmainAI/Motor-kingdoms-/actions/runs/52864366562
+- Estado verificado 5:56 pm CST: job `qa-tecnico` en **Queued**,
+  esperando runner `ubuntu-latest`. Sin resultado ni logs todavía;
+  CI no se afirma PASS ni FAIL.
 - `main` intacta en `1e6f4452af9cd35cc5482686d2b47befe28f220f`.
   Sin cambios de umbrales ni código QA en esta tarea.
 
@@ -50,4 +51,5 @@ no merge a `main`, no publicar.
 - Tolerancias deliberadas: negro/blanco <=0.30 s y congelado <=1.50 s pasan.
 - Sin cortes de escena declarados, cortes editoriales pueden marcarse salto.
 - Muestreo 96x170 a 30 fps: defectos sub-frame o muy localizados pueden escapar.
-- Pendiente: GitHub Actions resultado, revisión técnica, veto OpenCode.
+- Pendiente: resultado GitHub Actions, revisión técnica, veto OpenCode
+  y aprobación expresa de Alejandro.
