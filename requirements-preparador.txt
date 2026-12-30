@@ -1,0 +1,3 @@
+Pillow>=12.3,<14
+rembg[cpu]==2.0.91; python_version >= "3.11" and python_version < "3.12"
+rembg[cpu]==2.0.99; python_version >= "3.12" and python_version < "3.15"

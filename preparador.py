@@ -1,0 +1,837 @@
+#!/usr/bin/env python3
+"""Kingdoms asset preparer v1.0 — external module for Muse.
+
+Pipeline stages:
+  search    Parse VOZ/LLAMA, search museums/Commons, download and validate candidates.
+  prepare   Apply Muse's candidate selection, create character cutouts and requested layers.
+  approve   Require final visual QA before writing a COMPLETE inventory.json.
+
+This module never writes to the OpenMontage original or to GitHub. It is designed
+for a per-video workspace and fails closed when provenance, files, cutouts, masks,
+or QA are missing.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import html
+import json
+import math
+import mimetypes
+import re
+import sys
+import time
+import unicodedata
+from dataclasses import asdict, dataclass
+from io import BytesIO
+from pathlib import Path
+from typing import Any, Callable, Protocol
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlparse
+from urllib.request import Request, urlopen
+
+try:
+    from PIL import Image, ImageChops, ImageDraw, ImageOps
+except ImportError:  # pragma: no cover - error is exercised by CLI installation check
+    Image = ImageChops = ImageDraw = ImageOps = None  # type: ignore[assignment]
+
+VERSION = "1.0.0"
+USER_AGENT = "KingdomsAssetPreparer/1.0 (OpenMontage Muse pipeline)"
+MAX_DOWNLOAD_BYTES = 35 * 1024 * 1024
+MAX_IMAGE_PIXELS = 80_000_000
+MIN_LONG_EDGE = 700
+MIN_SHORT_EDGE = 300
+MAX_SEARCH_ROUNDS = 2
+MAX_CANDIDATES_PER_SOURCE_ROUND = 4
+ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP", "TIFF"}
+ALLOWED_DOWNLOAD_HOSTS = {"upload.wikimedia.org", "thumb.wikimedia.org", "images.metmuseum.org", "images2.metmuseum.org", "openaccess-cdn.clevelandart.org"}
+
+
+class PreparationError(RuntimeError):
+    """Expected, user-actionable preparation failure."""
+
+
+@dataclass(frozen=True)
+class Candidate:
+    candidate_id: str
+    provider: str
+    title: str
+    page_url: str
+    image_url: str
+    license_name: str
+    license_url: str
+    author: str
+    credit: str
+    description: str
+    object_date: str
+    mime: str
+    width: int
+    height: int
+    public_domain: bool
+
+
+class SearchProvider(Protocol):
+    name: str
+
+    def search(self, query: str, limit: int) -> list[Candidate]: ...
+
+
+Downloader = Callable[[str], tuple[bytes, str]]
+Segmenter = Callable[[bytes], bytes]
+
+
+def norm(value: str) -> str:
+    value = unicodedata.normalize("NFD", str(value).casefold())
+    return "".join(char for char in value if unicodedata.category(char) != "Mn").strip()
+
+
+def slug(value: str) -> str:
+    clean = re.sub(r"[^a-z0-9]+", "-", norm(value)).strip("-")
+    if not clean:
+        raise PreparationError(f"no se puede crear identificador para recurso: {value!r}")
+    return clean[:72]
+
+
+def _plain(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("value", "")
+    text = html.unescape(re.sub(r"<[^>]+>", " ", str(value or "")))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def license_allowed(name: str) -> bool:
+    """Allow reusable public-domain/CC licenses; reject NC, ND and unknown."""
+    value = norm(name).replace("-", " ")
+    tokens = set(re.findall(r"[a-z0-9]+", value))
+    if not value or tokens.intersection({"nc", "nd"}) or any(
+        token in value for token in ("noncommercial", "non commercial", "no derivatives", "all rights reserved", "copyright")
+    ):
+        return False
+    if "public domain" in value or value.startswith("pd") or "cc0" in value or "cc zero" in value:
+        return True
+    if "creative commons" in value or "cc by" in value:
+        return "by" in tokens
+    return False
+
+
+def _get_json(url: str, timeout: int = 25, retries: int = 2) -> dict[str, Any]:
+    request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    last_error: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                payload = response.read(8 * 1024 * 1024 + 1)
+            if len(payload) > 8 * 1024 * 1024:
+                raise PreparationError("respuesta API excede 8 MiB")
+            decoded = json.loads(payload.decode("utf-8"))
+            if not isinstance(decoded, dict):
+                raise PreparationError("respuesta API JSON no es un objeto")
+            return decoded
+        except (HTTPError, URLError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            last_error = error
+            if attempt < retries:
+                time.sleep(0.4 * (2 ** attempt))
+    raise PreparationError(f"falló consulta API: {last_error}")
+
+
+def download_image(url: str, max_bytes: int = MAX_DOWNLOAD_BYTES, timeout: int = 35) -> tuple[bytes, str]:
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_DOWNLOAD_HOSTS:
+        raise PreparationError(f"URL de descarga fuera de lista permitida: {url}")
+    request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "image/*"})
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            final_url = urlparse(response.geturl())
+            if final_url.scheme != "https" or final_url.hostname not in ALLOWED_DOWNLOAD_HOSTS:
+                raise PreparationError(f"redirección fuera de lista permitida: {response.geturl()}")
+            content_type = response.headers.get_content_type()
+            payload = response.read(max_bytes + 1)
+    except (HTTPError, URLError, TimeoutError) as error:
+        raise PreparationError(f"descarga fallida: {error}") from error
+    if len(payload) > max_bytes:
+        raise PreparationError(f"imagen excede límite de {max_bytes} bytes")
+    if not payload:
+        raise PreparationError("descarga vacía")
+    return payload, content_type
+
+
+class CommonsProvider:
+    name = "Wikimedia Commons"
+
+    def search(self, query: str, limit: int) -> list[Candidate]:
+        params = {
+            "action": "query", "format": "json", "generator": "search",
+            "gsrsearch": query, "gsrnamespace": "6", "gsrlimit": str(min(limit * 5, 50)),
+            "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": "1800",
+        }
+        payload = _get_json("https://commons.wikimedia.org/w/api.php?" + urlencode(params))
+        if "error" in payload:
+            error = payload.get("error") or {}
+            raise PreparationError(f"Commons API error {error.get('code', 'desconocido')}: {error.get('info', '')}")
+        pages = payload.get("query", {}).get("pages", {})
+        candidates: list[Candidate] = []
+        for page in pages.values() if isinstance(pages, dict) else []:
+            image_info = (page.get("imageinfo") or [{}])[0]
+            metadata = image_info.get("extmetadata", {})
+            license_name = _plain(metadata.get("LicenseShortName"))
+            if not license_allowed(license_name):
+                continue
+            image_url = image_info.get("thumburl") or image_info.get("url")
+            page_url = image_info.get("descriptionurl") or ""
+            if not image_url or not page_url:
+                continue
+            title = str(page.get("title", ""))
+            candidates.append(Candidate(
+                candidate_id=f"commons:{title}", provider=self.name, title=title,
+                page_url=page_url, image_url=image_url, license_name=license_name,
+                license_url=_plain(metadata.get("LicenseUrl")),
+                author=_plain(metadata.get("Artist")), credit=_plain(metadata.get("Credit")),
+                description=_plain(metadata.get("ImageDescription")),
+                object_date=_plain(metadata.get("DateTimeOriginal")),
+                mime=str(image_info.get("mime", "")), width=int(image_info.get("width", 0)),
+                height=int(image_info.get("height", 0)),
+                public_domain=("public domain" in norm(license_name) or norm(license_name).startswith("pd") or "cc0" in norm(license_name)),
+            ))
+            if len(candidates) >= limit:
+                break
+        return candidates
+
+
+class MetProvider:
+    name = "The Metropolitan Museum of Art"
+
+    def search(self, query: str, limit: int) -> list[Candidate]:
+        params = {"q": query, "isPublicDomain": "true", "hasImages": "true", "limit": str(min(limit * 5, 100))}
+        result = _get_json("https://collectionapi.metmuseum.org/public/collection/v1.1/search?" + urlencode(params))
+        object_ids = result.get("objectIDs") or []
+        candidates: list[Candidate] = []
+        for object_id in object_ids:
+            if len(candidates) >= limit:
+                break
+            time.sleep(0.15)  # conservative museum API pacing
+            record = _get_json(f"https://collectionapi.metmuseum.org/public/collection/v1/objects/{int(object_id)}")
+            if record.get("isPublicDomain") is not True:
+                continue
+            image_url = record.get("primaryImage") or record.get("primaryImageSmall")
+            if not image_url:
+                continue
+            candidates.append(Candidate(
+                candidate_id=f"met:{int(object_id)}", provider=self.name,
+                title=str(record.get("title") or f"The Met object {object_id}"),
+                page_url=str(record.get("objectURL") or ""), image_url=str(image_url),
+                license_name="CC0 1.0 (The Met Open Access)",
+                license_url="https://www.metmuseum.org/policies/image-resources",
+                author=str(record.get("artistDisplayName") or ""),
+                credit=str(record.get("creditLine") or "The Metropolitan Museum of Art"),
+                description=str(record.get("culture") or record.get("medium") or ""),
+                object_date=str(record.get("objectDate") or ""), mime="image/jpeg",
+                width=0, height=0, public_domain=True,
+            ))
+        return candidates
+
+
+class ClevelandProvider:
+    name = "Cleveland Museum of Art"
+
+    def search(self, query: str, limit: int) -> list[Candidate]:
+        params = {"q": query, "cc0": "1", "has_image": "1", "limit": str(min(limit * 5, 100))}
+        result = _get_json("https://openaccess-api.clevelandart.org/api/artworks/?" + urlencode(params))
+        candidates: list[Candidate] = []
+        for record in result.get("data", []):
+            if len(candidates) >= limit:
+                break
+            if record.get("share_license_status") != "CC0":
+                continue
+            images = record.get("images") or {}
+            image_record = images.get("print") or images.get("web") or images.get("full") or {}
+            image_url = image_record.get("url") if isinstance(image_record, dict) else image_record
+            if not image_url:
+                continue
+            accession = str(record.get("accession_number") or record.get("id"))
+            creators = record.get("creators") or []
+            if isinstance(creators, list):
+                author = "; ".join(str(item.get("description") or item.get("name") or "")
+                                    for item in creators if isinstance(item, dict)).strip("; ")
+            else:
+                author = str(creators)
+            dimensions = image_record if isinstance(image_record, dict) else {}
+            candidates.append(Candidate(
+                candidate_id=f"cleveland:{record.get('id', accession)}", provider=self.name,
+                title=str(record.get("title") or f"Cleveland artwork {accession}"),
+                page_url=str(record.get("url") or f"https://www.clevelandart.org/art/{accession}"),
+                image_url=str(image_url), license_name="CC0 1.0 (Cleveland Museum Open Access)",
+                license_url="https://www.clevelandart.org/open-access",
+                author=author, credit=str(record.get("tombstone") or "Cleveland Museum of Art"),
+                description=str(record.get("technique") or record.get("culture") or ""),
+                object_date=str(record.get("creation_date") or record.get("creation_date_earliest") or ""),
+                mime="image/jpeg", width=int(dimensions.get("width") or 0),
+                height=int(dimensions.get("height") or 0), public_domain=True,
+            ))
+        return candidates
+
+
+def build_asset_plan(script_text: str) -> dict[str, Any]:
+    """Extract every distinct visual resource from VOZ/LLAMA calls."""
+    try:
+        from motor import parse_bloques
+    except ImportError as error:  # pragma: no cover - exercised by CLI integration
+        raise PreparationError("motor.py v6 debe estar junto a preparador.py") from error
+    blocks = parse_bloques(script_text)
+    resources: dict[str, dict[str, Any]] = {}
+    for scene_index, block in enumerate(blocks):
+        for call in block["llamadas"]:
+            kind = call["tipo"]
+            if kind not in {"personaje", "lugar", "objeto"}:
+                continue
+            name = call["nombre"].strip()
+            key = slug(name)
+            item = resources.setdefault(key, {
+                "id": key, "nombre": name, "tipo": kind,
+                "categoria_principal": "personaje" if kind == "personaje" else "objeto",
+                "consulta": "", "requiere_transparencia": kind == "personaje",
+                "escenas": [], "capas_requeridas": [],
+            })
+            if item["tipo"] != kind:
+                raise PreparationError(f"recurso '{name}' aparece con tipos incompatibles: {item['tipo']} / {kind}")
+            item["escenas"].append({
+                "indice": scene_index, "segundo": float(block["inicio"]),
+                "fin": block.get("fin"), "voz": block["voz"],
+                "zona": call["zona"], "entrada": call["entra"],
+            })
+    if not resources:
+        raise PreparationError("el guion no contiene llamadas visuales de personaje/lugar/objeto")
+
+    consultas_historicas = {
+        "juana": "Joanna of Castile portrait painting",
+        "felipe": "Philip the Handsome portrait painting",
+        "carlos": "Charles V Holy Roman Emperor Titian portrait",
+        "castilla": "Castile castle Spain painting",
+        "tordesillas": "Tordesillas Spain castle",
+        "urraca": "Urraca of Leon portrait painting",
+        "alfonso": "Alfonso the Battler portrait painting",
+        "leon": "Leon castle Spain painting",
+    }
+    for item in resources.values():
+        voice_context = " ".join(dict.fromkeys(scene["voz"] for scene in item["escenas"]))[:180]
+        if item["id"] in consultas_historicas:
+            item["consulta"] = consultas_historicas[item["id"]]
+            item["contexto_guion"] = voice_context
+            item["criterio_visual"] = "identidad/lugar histórico exacto, estilo óleo/museo"
+            continue
+        item["contexto_guion"] = voice_context
+        if item["tipo"] == "personaje":
+            item["consulta"] = f"{item['nombre']} historical portrait painting"
+            item["criterio_visual"] = "identidad/personaje histórico, figura completa, estilo óleo/museo"
+        elif item["tipo"] == "lugar":
+            item["consulta"] = f"{item['nombre']} medieval castle painting"
+            item["criterio_visual"] = "arquitectura/paisaje histórico, no ilustración moderna"
+        else:
+            item["consulta"] = f"{item['nombre']} medieval historical object museum"
+            item["criterio_visual"] = "objeto histórico exacto, periodo y contexto compatibles"
+    return {"version": VERSION, "estado": "PLANIFICADO", "recursos": list(resources.values())}
+
+
+def _image_info(payload: bytes) -> tuple[str, int, int, str]:
+    if Image is None:
+        raise PreparationError("Pillow no está instalado; ejecuta pip install Pillow")
+    try:
+        with Image.open(BytesIO(payload)) as image:
+            image_format = str(image.format or "").upper()
+            width, height = image.size
+            image.verify()
+    except Exception as error:
+        raise PreparationError(f"archivo no es una imagen íntegra: {error}") from error
+    if image_format not in ALLOWED_IMAGE_FORMATS:
+        raise PreparationError(f"formato de imagen no permitido: {image_format}")
+    if width * height > MAX_IMAGE_PIXELS:
+        raise PreparationError(f"imagen excede {MAX_IMAGE_PIXELS:,} píxeles")
+    if max(width, height) < MIN_LONG_EDGE or min(width, height) < MIN_SHORT_EDGE:
+        raise PreparationError(f"resolución insuficiente: {width}x{height}")
+    mime = Image.MIME.get(image_format, mimetypes.guess_type(f"x.{image_format.lower()}")[0] or "")
+    return image_format, width, height, mime
+
+
+def _candidate_filename(candidate: Candidate, extension: str) -> str:
+    suffix = hashlib.sha256(candidate.candidate_id.encode("utf-8")).hexdigest()[:10]
+    return f"{slug(candidate.title)}-{suffix}.{extension.lower()}"
+
+
+def _contact_sheet(paths: list[Path], output: Path) -> None:
+    if Image is None or not paths:
+        return
+    thumb_w, thumb_h, label_h, columns = 320, 300, 46, 2
+    rows = math.ceil(len(paths) / columns)
+    canvas = Image.new("RGB", (columns * thumb_w, rows * (thumb_h + label_h)), "#252525")
+    draw = ImageDraw.Draw(canvas)
+    for index, path in enumerate(paths):
+        with Image.open(path) as opened:
+            opened = ImageOps.exif_transpose(opened)
+            if "A" in opened.getbands():
+                background = Image.new("RGBA", opened.size, "#777777")
+                opened = Image.alpha_composite(background, opened.convert("RGBA"))
+            image = ImageOps.contain(opened.convert("RGB"), (thumb_w - 16, thumb_h - 16))
+        x, y = (index % columns) * thumb_w, (index // columns) * (thumb_h + label_h)
+        canvas.paste(image, (x + (thumb_w - image.width) // 2, y + (thumb_h - image.height) // 2))
+        draw.text((x + 8, y + thumb_h + 4), path.name[:44], fill="white")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output, format="JPEG", quality=88, optimize=True)
+
+
+# Identidad exacta: el titulo debe nombrar al recurso correcto.
+# Sin esto, el buscador del Met devuelve piezas prehispanicas, relojes
+# y objetos que no tienen nada que ver con el personaje o lugar.
+IDENTIDAD_EXACTA = {
+    "juana": (["juana", "joanna of castile", "joanna the mad", "juana la loca"], ["de silva", "la belle"]),
+    "felipe": (["philip the handsome", "felipe el hermoso", "philip i of castile", "felipe i"], ["philip iv", "philip ii", "philip neri", "saint philip"]),
+    "carlos": (["charles v", "carlos v", "emperor charles"], ["charles i", "carlos i "]),
+    "castilla": (["castile castle", "castilla castillo", "alcazar of segovia", "alcázar de segovia"], [".pdf", "record of spanish"]),
+    "tordesillas": (["tordesillas"], []),
+    "urraca": (["urraca"], []),
+    "alfonso": (["alfonso the battler", "alfonso el batallador", "alfonso i of aragon"], []),
+    "leon": (["leon castle", "león castillo", "castillo de leon"], []),
+}
+
+def identidad_ok(recurso_id: str, titulo: str) -> bool:
+    regla = IDENTIDAD_EXACTA.get(recurso_id)
+    if regla is None:
+        return True
+    titulo_norm = norm(titulo)
+    acepta, rechaza = regla
+    if any(malo in titulo_norm for malo in rechaza):
+        return False
+    return any(bueno in titulo_norm for bueno in acepta)
+
+def search_candidates(
+    script_path: str | Path,
+    output_dir: str | Path,
+    providers: list[SearchProvider] | None = None,
+    downloader: Downloader = download_image,
+    rounds: int = 2,
+    candidates_per_round: int = MAX_CANDIDATES_PER_SOURCE_ROUND,
+) -> dict[str, Any]:
+    if rounds < 1 or rounds > MAX_SEARCH_ROUNDS:
+        raise PreparationError(f"máximo {MAX_SEARCH_ROUNDS} rondas de búsqueda")
+    script = Path(script_path).read_text(encoding="utf-8")
+    plan = build_asset_plan(script)
+    root = Path(output_dir).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "asset_plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+    if providers is None:
+        providers = [MetProvider(), ClevelandProvider(), CommonsProvider()]  # museum collections before Commons
+
+    resource_records: dict[str, Any] = {}
+    global_errors: list[str] = []
+    for item in plan["recursos"]:
+        folder = root / "assets" / "candidates" / item["id"]
+        folder.mkdir(parents=True, exist_ok=True)
+        seen: set[str] = set()
+        candidates: list[dict[str, Any]] = []
+        image_paths: list[Path] = []
+        queries = [item["consulta"], item["consulta"] + " museum public domain"]
+        for round_number in range(1, rounds + 1):
+            for provider in providers:
+                try:
+                    found = provider.search(queries[round_number - 1], candidates_per_round)
+                except Exception as error:
+                    global_errors.append(f"{item['nombre']} / {provider.name} / ronda {round_number}: {error}")
+                    continue
+                accepted_in_provider = 0
+                for candidate in found:
+                    if candidate.candidate_id in seen or not license_allowed(candidate.license_name):
+                        continue
+                    if not identidad_ok(item["id"], candidate.title):
+                        global_errors.append(f"{item['nombre']} / {candidate.candidate_id}: descartado por identidad, titulo no nombra al recurso: {candidate.title[:80]}")
+                        continue
+                    if not candidate.page_url or not candidate.image_url:
+                        continue
+                    seen.add(candidate.candidate_id)
+                    try:
+                        payload, response_mime = downloader(candidate.image_url)
+                        image_format, width, height, verified_mime = _image_info(payload)
+                        filename = _candidate_filename(candidate, image_format)
+                        local_path = folder / filename
+                        local_path.write_bytes(payload)
+                        record = asdict(candidate)
+                        record.update({
+                            "ronda": round_number, "archivo_local": str(local_path.relative_to(root)),
+                            "bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest(),
+                            "mime_real": verified_mime, "mime_respuesta": response_mime,
+                            "formato": image_format, "width_real": width, "height_real": height,
+                            "descargado": True, "estado": "candidato_descargado",
+                        })
+                        candidates.append(record)
+                        image_paths.append(local_path)
+                        accepted_in_provider += 1
+                        if accepted_in_provider >= candidates_per_round:
+                            break
+                    except Exception as error:
+                        global_errors.append(f"{item['nombre']} / {candidate.candidate_id}: {error}")
+                        if "429" in str(error):
+                            global_errors.append(f"{item['nombre']} / {provider.name}: detenido por HTTP 429")
+                            break
+        sheet = root / "contact_sheets" / f"{item['id']}.jpg"
+        _contact_sheet(image_paths, sheet)
+        resource_records[item["id"]] = {
+            "recurso": item, "candidatos": candidates,
+            "contact_sheet": str(sheet.relative_to(root)) if image_paths else None,
+            "estado": "candidatos_disponibles" if candidates else "SIN_CANDIDATOS_VALIDOS",
+            "fallback_requerido": not bool(candidates),
+            "siguiente_accion": ("Muse: revisar hoja de contacto y elegir candidato" if candidates else
+                                 "Bloqueado tras 2 rondas; Muse debe evaluar Flow/HF con licencia declarada o informar faltante"),
+        }
+
+    manifest = {
+        "version": VERSION, "estado": "CANDIDATOS_LISTOS" if all(x["candidatos"] for x in resource_records.values()) else "BLOQUEADO",
+        "output_root": str(root), "recursos": resource_records, "errores": global_errors,
+        "rondas_ejecutadas": rounds, "fuentes": [provider.name for provider in providers],
+    }
+    manifest_path = root / "asset_candidates.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return manifest
+
+
+def _load_json(path: str | Path) -> dict[str, Any]:
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise PreparationError(f"JSON debe contener un objeto: {path}")
+    return payload
+
+
+_REMBG_SESSION: Any = None
+
+
+def _rembg_segment(payload: bytes) -> bytes:
+    global _REMBG_SESSION
+    try:
+        from rembg import new_session, remove
+    except ImportError as error:
+        raise PreparationError("rembg no está instalado; no se puede crear recorte transparente. Instala requirements-preparador.txt") from error
+    if _REMBG_SESSION is None:
+        _REMBG_SESSION = new_session("u2net")
+    result = remove(payload, session=_REMBG_SESSION)
+    if isinstance(result, bytes):
+        return result
+    if Image is None:
+        raise PreparationError("Pillow no está instalado")
+    buffer = BytesIO()
+    result.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _validate_rgba_cutout(payload: bytes) -> tuple[int, int, float]:
+    if Image is None:
+        raise PreparationError("Pillow no está instalado")
+    try:
+        with Image.open(BytesIO(payload)) as image:
+            rgba = image.convert("RGBA")
+            width, height = rgba.size
+            alpha = rgba.getchannel("A")
+            minimum, maximum = alpha.getextrema()
+            if minimum == 255:
+                raise PreparationError("el recorte no tiene transparencia real (alfa totalmente opaco)")
+            if maximum == 0:
+                raise PreparationError("el recorte quedó completamente transparente")
+            bbox = alpha.getbbox()
+            if bbox is None:
+                raise PreparationError("máscara alfa vacía")
+            histogram = alpha.histogram()
+            transparent_ratio = sum(histogram[:255]) / (width * height)
+            opaque_ratio = histogram[255] / (width * height)
+            visible_ratio = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) / (width * height)
+            if transparent_ratio < 0.001:
+                raise PreparationError("la transparencia cubre menos del 0.1%; posible falsa máscara")
+            if opaque_ratio < 0.03 or visible_ratio < 0.03:
+                raise PreparationError("el sujeto ocupa menos del 3% del recorte")
+            if max(width, height) < MIN_LONG_EDGE or min(width, height) < MIN_SHORT_EDGE:
+                raise PreparationError(f"recorte de resolución insuficiente: {width}x{height}")
+            return width, height, transparent_ratio
+    except PreparationError:
+        raise
+    except Exception as error:
+        raise PreparationError(f"recorte PNG inválido: {error}") from error
+
+
+def _extract_masked_layer(base_bytes: bytes, mask_path: Path, output_path: Path) -> dict[str, Any]:
+    if Image is None or ImageChops is None:
+        raise PreparationError("Pillow no está instalado")
+    with Image.open(BytesIO(base_bytes)) as base_image, Image.open(mask_path) as mask_image:
+        base = base_image.convert("RGBA")
+        if "A" in mask_image.getbands():
+            mask_luminance = mask_image.convert("L")
+            mask = ImageChops.multiply(mask_luminance, mask_image.getchannel("A"))
+        else:
+            mask = mask_image.convert("L")
+        if mask.size != base.size:
+            raise PreparationError(f"máscara {mask_path} mide {mask.size}, esperaba {base.size}")
+        if mask.getbbox() is None:
+            raise PreparationError(f"máscara vacía: {mask_path}")
+        alpha = ImageChops.multiply(base.getchannel("A"), mask)
+        layer = base.copy()
+        layer.putalpha(alpha)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        layer.save(output_path, format="PNG", optimize=True)
+        return {"archivo": str(output_path), "bytes": output_path.stat().st_size,
+                "sha256": hashlib.sha256(output_path.read_bytes()).hexdigest(),
+                "dimensiones": [layer.width, layer.height], "bbox": list(mask.getbbox())}
+
+
+def prepare_selected(
+    manifest_path: str | Path,
+    selection_path: str | Path,
+    layers_path: str | Path | None = None,
+    segmenter: Segmenter = _rembg_segment,
+) -> dict[str, Any]:
+    manifest = _load_json(manifest_path)
+    selection = _load_json(selection_path)
+    layer_spec = _load_json(layers_path) if layers_path else {"resources": {}}
+    root = Path(manifest["output_root"]).resolve()
+    resources_out: dict[str, Any] = {}
+    errors: list[str] = []
+    selected = selection.get("resources", {})
+    layer_resources = layer_spec.get("resources", {})
+
+    for key, entry in manifest.get("recursos", {}).items():
+        item = entry["recurso"]
+        decision = selected.get(key)
+        if not isinstance(decision, dict):
+            errors.append(f"{item['nombre']}: falta selección visual en selection.json")
+            continue
+        score = decision.get("source_score")
+        if decision.get("approved") is not True or not isinstance(score, (int, float)) or score < 8 or score > 10:
+            errors.append(f"{item['nombre']}: fuente no aprobada o QA menor que 8/10")
+            continue
+        if decision.get("subject_match") is not True or decision.get("style_match") is not True:
+            errors.append(f"{item['nombre']}: no se confirmó identidad/estilo histórico")
+            continue
+        candidate_id = decision.get("candidate_id")
+        candidate = next((c for c in entry["candidatos"] if c["candidate_id"] == candidate_id), None)
+        if candidate is None:
+            errors.append(f"{item['nombre']}: candidate_id no existe o no fue descargado")
+            continue
+        if not license_allowed(candidate.get("license_name", "")):
+            errors.append(f"{item['nombre']}: licencia no autorizada")
+            continue
+        source_path = root / candidate["archivo_local"]
+        if not source_path.is_file() or source_path.stat().st_size != candidate["bytes"]:
+            errors.append(f"{item['nombre']}: archivo candidato ausente o bytes cambiaron")
+            continue
+        if hashlib.sha256(source_path.read_bytes()).hexdigest() != candidate["sha256"]:
+            errors.append(f"{item['nombre']}: SHA-256 del candidato no coincide")
+            continue
+
+        extension = source_path.suffix.lower() or ".img"
+        original_path = root / "assets" / "originals" / f"{key}{extension}"
+        original_path.parent.mkdir(parents=True, exist_ok=True)
+        original_path.write_bytes(source_path.read_bytes())
+        transparent_required = bool(item["requiere_transparencia"] or decision.get("requires_transparency"))
+        cutout_path: Path | None = None
+        cutout_bytes: bytes | None = None
+        alpha_ratio: float | None = None
+        review_image_paths: list[Path] = []
+        try:
+            if transparent_required:
+                cutout_bytes = segmenter(original_path.read_bytes())
+                width, height, alpha_ratio = _validate_rgba_cutout(cutout_bytes)
+                cutout_path = root / "assets" / "cutouts" / f"{key}.png"
+                cutout_path.parent.mkdir(parents=True, exist_ok=True)
+                cutout_path.write_bytes(cutout_bytes)
+            else:
+                with Image.open(original_path) as opened:
+                    rgba = opened.convert("RGBA")
+                    buffer = BytesIO()
+                    rgba.save(buffer, format="PNG", optimize=True)
+                    cutout_bytes = buffer.getvalue()
+                width, height, alpha_ratio = rgba.size[0], rgba.size[1], 0.0
+                cutout_path = None
+
+            requested_layers = layer_resources.get(key, [])
+            layers: list[dict[str, Any]] = []
+            layer_base = cutout_bytes
+            review_image_paths.append(cutout_path or original_path)
+            for requested_layer in requested_layers:
+                layer_name = str(requested_layer.get("name", "")).strip()
+                mask_value = requested_layer.get("mask_path")
+                if not layer_name or not mask_value:
+                    if requested_layer.get("required", True):
+                        raise PreparationError(f"capa requerida sin nombre/máscara para {item['nombre']}")
+                    continue
+                mask_path = (root / str(mask_value)).resolve()
+                if not mask_path.is_file():
+                    if requested_layer.get("required", True):
+                        raise PreparationError(f"falta máscara de capa '{layer_name}': {mask_path}")
+                    continue
+                layer_output = root / "assets" / "layers" / key / f"{slug(layer_name)}.png"
+                layer_meta = _extract_masked_layer(layer_base, mask_path, layer_output)
+                layer_meta.update({"nombre": layer_name, "requerida": bool(requested_layer.get("required", True)),
+                                   "mask_path": str(mask_path.relative_to(root)) if mask_path.is_relative_to(root) else str(mask_path)})
+                layers.append(layer_meta)
+                review_image_paths.append(layer_output)
+
+            prepared_sheet = root / "contact_sheets" / f"prepared-{key}.jpg"
+            _contact_sheet(review_image_paths, prepared_sheet)
+            qa_template = {
+                "candidate_id": candidate_id, "source_score": float(score),
+                "final_score": None, "asset_integrity": None,
+                "cutout_integrity": None if cutout_path else "not_applicable",
+                "no_white_halo": None if cutout_path else "not_applicable",
+                "identity_consistency": None, "notes": "",
+            }
+            resources_out[key] = {
+                "recurso": item, "seleccion": decision, "candidate": candidate,
+                "original_path": str(original_path.relative_to(root)),
+                "original_bytes": original_path.stat().st_size,
+                "original_sha256": hashlib.sha256(original_path.read_bytes()).hexdigest(),
+                "cutout_path": str(cutout_path.relative_to(root)) if cutout_path else None,
+                "cutout_bytes": cutout_path.stat().st_size if cutout_path else None,
+                "cutout_sha256": hashlib.sha256(cutout_path.read_bytes()).hexdigest() if cutout_path else None,
+                "dimensions": [width, height], "alpha_transparency_ratio": alpha_ratio,
+                "review_contact_sheet": str(prepared_sheet.relative_to(root)),
+                "layers": layers, "qa_template": qa_template,
+                "estado": "PENDIENTE_QA_VISUAL_FINAL",
+            }
+        except Exception as error:
+            errors.append(f"{item['nombre']}: preparación/recorte bloqueado: {error}")
+
+    review = {
+        "version": VERSION, "estado": "LISTO_PARA_QA" if not errors and len(resources_out) == len(manifest.get("recursos", {})) else "BLOQUEADO",
+        "output_root": str(root), "recursos": resources_out, "errores": errors,
+        "instruccion": "Muse debe revisar activos/recortes/capas, completar final_score (8-10), asset_integrity=true, identity_consistency=true; si hay cutout, cutout_integrity=true y no_white_halo=true; añadir notes antes de approve.",
+    }
+    (root / "cutout_review.json").write_text(json.dumps(review, ensure_ascii=False, indent=2), encoding="utf-8")
+    qa_template = {"resources": {key: record["qa_template"] for key, record in resources_out.items()}}
+    (root / "qa_assets.template.json").write_text(json.dumps(qa_template, ensure_ascii=False, indent=2), encoding="utf-8")
+    return review
+
+
+def approve_inventory(review_path: str | Path, qa_path: str | Path) -> dict[str, Any]:
+    review = _load_json(review_path)
+    qa = _load_json(qa_path)
+    root = Path(review["output_root"]).resolve()
+    qa_resources = qa.get("resources", {})
+    errors = list(review.get("errores", []))
+    final_resources: dict[str, Any] = {}
+
+    if review.get("estado") != "LISTO_PARA_QA":
+        errors.append("preparación previa no está LISTO_PARA_QA")
+
+    for key, record in review.get("recursos", {}).items():
+        result = qa_resources.get(key)
+        if not isinstance(result, dict):
+            errors.append(f"{record['recurso']['nombre']}: falta QA visual final")
+            continue
+        source_score = record.get("qa_template", {}).get("source_score")
+        if not isinstance(source_score, (int, float)) or source_score < 8 or source_score > 10:
+            errors.append(f"{record['recurso']['nombre']}: QA de fuente debe ser 8–10/10")
+        if not license_allowed(record.get("candidate", {}).get("license_name", "")):
+            errors.append(f"{record['recurso']['nombre']}: licencia no autorizada en aprobación final")
+        score = result.get("final_score")
+        if not isinstance(score, (int, float)) or score < 8 or score > 10:
+            errors.append(f"{record['recurso']['nombre']}: QA final debe ser 8–10/10")
+        for check in ("asset_integrity", "identity_consistency"):
+            if result.get(check) is not True:
+                errors.append(f"{record['recurso']['nombre']}: QA '{check}' no aprobado")
+        if record.get("cutout_path"):
+            for check in ("cutout_integrity", "no_white_halo"):
+                if result.get(check) is not True:
+                    errors.append(f"{record['recurso']['nombre']}: QA '{check}' no aprobado")
+        if not str(result.get("notes", "")).strip():
+            errors.append(f"{record['recurso']['nombre']}: QA sin observaciones")
+        for path_key, expected_bytes_key, expected_hash_key in (
+            ("original_path", "original_bytes", "original_sha256"),
+            ("cutout_path", "cutout_bytes", "cutout_sha256"),
+        ):
+            relative = record.get(path_key)
+            if relative:
+                path = root / relative
+                if not path.is_file() or path.stat().st_size <= 0:
+                    errors.append(f"{record['recurso']['nombre']}: falta {path_key}: {path}")
+                else:
+                    file_bytes = path.read_bytes()
+                    if len(file_bytes) != record.get(expected_bytes_key):
+                        errors.append(f"{record['recurso']['nombre']}: bytes alterados en {path_key}")
+                    if hashlib.sha256(file_bytes).hexdigest() != record.get(expected_hash_key):
+                        errors.append(f"{record['recurso']['nombre']}: SHA-256 alterado en {path_key}")
+                    if path_key == "cutout_path":
+                        try:
+                            cutout_width, cutout_height, _ = _validate_rgba_cutout(file_bytes)
+                            if [cutout_width, cutout_height] != record.get("dimensions"):
+                                errors.append(f"{record['recurso']['nombre']}: dimensiones del recorte cambiaron")
+                        except PreparationError as error:
+                            errors.append(f"{record['recurso']['nombre']}: recorte inválido en aprobación: {error}")
+        for layer in record.get("layers", []):
+            layer_path = root / layer["archivo"]
+            if not layer_path.is_file() or layer_path.stat().st_size <= 0:
+                errors.append(f"{record['recurso']['nombre']}: capa incompleta {layer['nombre']}")
+            else:
+                layer_bytes = layer_path.read_bytes()
+                if len(layer_bytes) != layer.get("bytes") or hashlib.sha256(layer_bytes).hexdigest() != layer.get("sha256"):
+                    errors.append(f"{record['recurso']['nombre']}: bytes/SHA-256 alterados en capa {layer['nombre']}")
+        final_resources[key] = {
+            "nombre": record["recurso"]["nombre"], "tipo": record["recurso"]["tipo"],
+            "categoria_principal": record["recurso"]["categoria_principal"],
+            "asset": record["cutout_path"] or record["original_path"],
+            "original": record["original_path"], "bytes": record["cutout_bytes"] or record["original_bytes"],
+            "sha256": record["cutout_sha256"] or record["original_sha256"],
+            "ancho": record["dimensions"][0], "alto": record["dimensions"][1],
+            "alpha": bool(record["cutout_path"]), "fuente": record["candidate"]["provider"],
+            "source_url": record["candidate"]["page_url"],
+            "image_url": record["candidate"]["image_url"],
+            "licencia": record["candidate"]["license_name"],
+            "license_url": record["candidate"]["license_url"],
+            "autor": record["candidate"]["author"], "credit": record["candidate"]["credit"],
+            "fecha_consulta_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "escenas": record["recurso"]["escenas"], "capas": record["layers"],
+            "qa": {**record["qa_template"], **result}, "estado": "listo",
+        }
+
+    complete = not errors and len(final_resources) == len(review.get("recursos", {}))
+    if not complete:
+        final_resources = {}  # v6 motor then sees all assets missing and fails closed
+    inventory = {
+        "version": VERSION, "status": "COMPLETE" if complete else "BLOCKED",
+        "ready_for_timeline": complete, "output_root": str(root),
+        "resources": final_resources, "errors": errors,
+    }
+    target = root / "inventory.json"
+    target.write_text(json.dumps(inventory, ensure_ascii=False, indent=2), encoding="utf-8")
+    return inventory
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Kingdoms per-video asset preparer for Muse")
+    commands = parser.add_subparsers(dest="command", required=True)
+    search_cmd = commands.add_parser("search", help="parse script, search museums/Commons and download candidates")
+    search_cmd.add_argument("guion")
+    search_cmd.add_argument("--output-dir", required=True)
+    search_cmd.add_argument("--rounds", type=int, default=2, choices=(1, 2))
+    search_cmd.add_argument("--candidates-per-source-round", type=int, default=4)
+
+    prep_cmd = commands.add_parser("prepare", help="select candidates, make transparent cutouts and requested layers")
+    prep_cmd.add_argument("asset_candidates")
+    prep_cmd.add_argument("selection_json")
+    prep_cmd.add_argument("--layers-json")
+
+    approve_cmd = commands.add_parser("approve", help="require final visual QA and write inventory.json")
+    approve_cmd.add_argument("cutout_review")
+    approve_cmd.add_argument("qa_json")
+
+    args = parser.parse_args(argv)
+    try:
+        if Image is None:
+            raise PreparationError("Pillow no está instalado; ejecuta pip install Pillow")
+        if args.command == "search":
+            result = search_candidates(args.guion, args.output_dir, rounds=args.rounds,
+                                       candidates_per_round=args.candidates_per_source_round)
+        elif args.command == "prepare":
+            result = prepare_selected(args.asset_candidates, args.selection_json, args.layers_json)
+        else:
+            result = approve_inventory(args.cutout_review, args.qa_json)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result.get("estado") not in {"BLOQUEADO", "SIN_CANDIDATOS_VALIDOS"} and result.get("status") != "BLOCKED" else 2
+    except (OSError, json.JSONDecodeError, PreparationError, ValueError, KeyError) as error:
+        print(json.dumps({"ok": False, "status": "BLOCKED", "errors": [str(error)]}, ensure_ascii=False, indent=2))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
