@@ -109,5 +109,22 @@ class AuditoriaGptTests(unittest.TestCase):
         self.assertEqual(render.alto_objeto("Escudo", {"alto": 620}), 620)
 
 
+class IntencionEscenaTests(unittest.TestCase):
+    def test_escena_sin_intencion_no_es_oro(self):
+        import qa_postrender
+        pobre = {"actores": [{"tipo": "personaje", "nombre": "X"}]}
+        r = qa_postrender.escena_con_intencion(pobre, {})
+        self.assertFalse(r["ok"]); self.assertIn("profundidad", r["faltan"])
+        rica = {"actores": [
+            {"tipo": "personaje", "nombre": "X", "animacion": "crece"},
+            {"tipo": "lugar", "nombre": "Alhambra"},
+            {"tipo": "objeto", "nombre": "Escudo"},
+            {"tipo": "titulo", "nombre": "t"}]}
+        plan = {"obligatorios": [{"entidad": "X", "funcion": "nombrado"}],
+                "complementarios": [{"tipo": "heraldica"}],
+                "evolucion_protagonista": {"escala": 1.0}}
+        self.assertTrue(qa_postrender.escena_con_intencion(rica, plan)["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

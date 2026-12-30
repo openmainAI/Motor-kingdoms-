@@ -43,10 +43,39 @@ def _varianza_zona(im, caja):
     return ImageStat.Stat(zona.convert("L")).stddev[0] if zona.width and zona.height else 0
 
 
+def escena_con_intencion(escena: dict, plan_escena: dict | None = None) -> dict:
+    """Ningun plano se resuelve solo con personaje grande y fondo
+    bonito: exige composicion (capas), profundidad (lugar/objeto o
+    complementario), intencion (obligatorios con funcion), detalle y
+    evolucion (animacion/keyframes/evolucion protagonista)."""
+    actores = escena.get("actores", [])
+    tipos = {a["tipo"] for a in actores}
+    plan = plan_escena or {}
+    chequeos = {
+        "composicion_capas": len(tipos & {"personaje", "lugar", "objeto", "titulo"}) >= 3,
+        "profundidad": bool(tipos & {"lugar", "objeto"}) or bool(plan.get("complementarios")),
+        "intencion": bool(plan.get("obligatorios")) and all(
+            o.get("funcion") for o in plan["obligatorios"]),
+        "detalle": bool(tipos & {"objeto", "lugar"}) or bool(plan.get("complementarios")),
+        "evolucion": bool(plan.get("evolucion_protagonista")) or any(
+            a.get("animacion") or a.get("keyframes") for a in actores),
+    }
+    return {"ok": all(chequeos.values()), "chequeos": chequeos,
+            "faltan": [k for k, v in chequeos.items() if not v]}
+
+
 def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
                 nota_geometrica=None) -> dict:
     base = pathlib.Path(base)
     entradas = {(a["escena"], a["entidad"]): a for a in sincronizacion.get("apariciones", [])}
+    plan_path = base / "plan-visual.json"
+    plan_escenas = {}
+    if plan_path.exists():
+        try:
+            plan_escenas = {e["escena"]: e for e in
+                            json.loads(plan_path.read_text(encoding="utf-8")).get("escenas", [])}
+        except Exception:
+            plan_escenas = {}
     escenas_qa, bloqueos = [], []
     primera_vista = set()
     with tempfile.TemporaryDirectory(dir=pathlib.Path.home() / "workspace/tmp-render") as td:
@@ -162,14 +191,20 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
             elif sat < 0.22:
                 avisos.append(f"fondo poco vivido: saturacion {sat}")
                 nota -= 6
+            intencion = escena_con_intencion(e, plan_escenas.get(idx))
+            if not intencion["ok"]:
+                avisos.append("escena sin intencion completa: falta "
+                              + ", ".join(intencion["faltan"]))
+                nota = min(nota, 89)
             lugares = [a["nombre"] for a in e["actores"]
                        if a["tipo"] == "lugar" and a.get("llamado_en_escena")]
             escenas_qa.append({"escena": idx, "nota": max(0, nota),
                                "errores": errores, "avisos": avisos,
                                "movimiento_diff": round(mov, 2),
                                "saturacion_media": sat, "brillo_medio": bri,
-                               "gloria_ancho_px": 940 if lugares else None,
-                               "gloria_ocupacion_ancho_pct": round(940/1080*100,1) if lugares else None,
+                               "gloria_ancho_px": 1020 if lugares else None,
+                               "gloria_ocupacion_ancho_pct": round(1020/1080*100,1) if lugares else None,
+                               "intencion_escena": intencion,
                                "gloria_lugares": lugares,
                                "senales_oleo": senales})
     # puerta oleo estricto sobre inventario + senales visuales por frame

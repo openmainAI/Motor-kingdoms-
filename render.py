@@ -29,7 +29,7 @@ FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
 ORIGENES_GENERADOS = {"flow_declarado", "hf_declarado"}
 
 
-GLORIA_ANCHO = 940  # 87% de 1080, >76% (821px) base Urraca castillos
+GLORIA_ANCHO = 1020  # 94% de 1080, >76% (821px) gloria monumental v08
 GLORIA_MIN_PX = 821
 
 
@@ -139,6 +139,8 @@ class Render:
                     str(k): v for k, v in res["variantes_por_escena"].items()}
         self.objeto_cfg = {r["nombre"]: r.get("objeto_render", {})
                            for r in inventory["resources"].values()}
+        self.encuadres = {r["nombre"]: r.get("encuadres_por_escena", {})
+                          for r in inventory["resources"].values()}
         self.fondos_por_escena = {
             str(k): v for k, v in inventory.get("fondos_por_escena", {}).items()}
         self.fondo_stats = {}
@@ -163,6 +165,17 @@ class Render:
         return r.crop((x, y, x + W, y + H))
 
     @staticmethod
+    def grado_calido(im):
+        """Integracion pictorica: misma luz calida en todas las capas,
+        como una sola obra (personaje, gloria y objeto)."""
+        a = im.getchannel("A")
+        rgb = im.convert("RGB")
+        rgb = ImageEnhance.Color(rgb).enhance(1.14)
+        rgb = ImageEnhance.Contrast(rgb).enhance(1.08)
+        rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (255, 178, 96)), 0.07)
+        return Image.merge("RGBA", (*rgb.split(), a))
+
+    @staticmethod
     def spring(p):
         p = min(1.0, max(0.0, p))
         return 1 - math.exp(-6 * p) * math.cos(9 * p)
@@ -184,9 +197,16 @@ class Render:
                                                       self.assets[nombre])
         clave_var = (nombre, ruta_var)
         if clave_var not in self.resize_cache:
-            base = self.img(ruta_var)
+            base = self.grado_calido(self.img(ruta_var))
             bbox = base.getchannel("A").getbbox()
-            self.resize_cache[clave_var] = base.crop(bbox) if bbox else base
+            base = base.crop(bbox) if bbox else base
+            zoom_enc = float(self.encuadres.get(nombre, {}).get(
+                str(escena_idx), {}).get("zoom", 1.0))
+            if zoom_enc > 1.0:  # encuadre distinto: acercamiento al rostro
+                nw, nh = round(base.width / zoom_enc), round(base.height / zoom_enc)
+                base = base.crop(((base.width - nw) // 2, 0,
+                                  (base.width - nw) // 2 + nw, nh))
+            self.resize_cache[clave_var] = base
         im = self.resize_cache[clave_var]
         if im.width / max(1, im.height) > 0.75:  # busto: recorte central, ocultar corte
             margen = int(im.width * 0.15)
@@ -258,22 +278,27 @@ class Render:
             entrada = self.spring((t_local - offset) / 0.7) if t_local >= offset else 0
             if entrada == 0:
                 return
-            escala = 0.9 + 0.1 * entrada
+            escala = 0.9 + 0.1 * entrada + 0.03 * min(1.0, t_local / 4)
             clave_r = ("gloria_r", ruta, round(ancho * escala / 8) * 8)
             if clave_r not in self.cache:
                 self.cache[clave_r] = im.resize((round(ancho * escala), round(alto * escala)), Image.LANCZOS)
             r = self.cache[clave_r]
-            cx = 430 if actor["pos"]["zona"] in ("izquierda", "fondo-izquierda") else 650
-            cy = 800 + round(8 * math.sin(t_local * 1.6 + 1))
+            cx = 540 + round(34 * math.sin(t_local * 0.9))
+            cy = 735 + round(8 * math.sin(t_local * 1.6 + 1))
             clave_s = ("gloria_sombra", ruta, r.size)
             if clave_s not in self.cache:
                 sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
                 sombra.putalpha(r.getchannel("A").point(lambda v: int(v * 0.45)).filter(ImageFilter.GaussianBlur(14)))
                 self.cache[clave_s] = sombra
+            if "gloria_resplandor" not in self.cache:
+                glow = Image.new("RGBA", (1080, 900), (0, 0, 0, 0))
+                ImageDraw.Draw(glow).ellipse((40, 60, 1040, 840), fill=(255, 170, 70, 90))
+                self.cache["gloria_resplandor"] = glow.filter(ImageFilter.GaussianBlur(90))
+            self.paste(canvas, self.cache["gloria_resplandor"], 0, cy - 450, min(1, entrada))
             self.paste(canvas, self.cache[clave_s], cx - r.width / 2 + 14, cy - r.height / 2 + 16, min(1, entrada + 0.55))
             self.paste(canvas, r, cx - r.width / 2, cy - r.height / 2, min(1, entrada + 0.55))
             return
-        im = self.img(ruta)
+        im = self.grado_calido(self.img(ruta))
         if not ruta.lower().endswith(".png"):
             im = im.convert("RGBA")
             mascara = Image.new("L", im.size, 0)
@@ -292,10 +317,10 @@ class Render:
         if t_local < offset:
             return
         entrada = self.spring((t_local - offset) / 0.7)
-        escala = 0.9 + 0.1 * entrada
+        escala = 0.9 + 0.1 * entrada + 0.03 * min(1.0, t_local / 4)
         r = im.resize((round(ancho * escala), round(alto * escala)), Image.LANCZOS)
-        cx = 430 if actor["pos"]["zona"] in ("izquierda", "fondo-izquierda") else 650
-        cy = 800 + round(8 * math.sin(t_local * 1.6 + 1))
+        cx = 540 + round(34 * math.sin(t_local * 0.9))
+        cy = 735 + round(8 * math.sin(t_local * 1.6 + 1))
         sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
         sombra.putalpha(r.getchannel("A").point(lambda v: int(v * 0.45))
                         .filter(ImageFilter.GaussianBlur(14)))
@@ -312,7 +337,7 @@ class Render:
         offset = max(0.0, (entrada_sync if entrada_sync is not None else inicio) - inicio)
         if t_local < offset:
             return None
-        im = self.img(self.assets[nombre])
+        im = self.grado_calido(self.img(self.assets[nombre]))
         bbox = im.getchannel("A").getbbox()
         if bbox:
             im = im.crop(bbox)
@@ -387,7 +412,20 @@ class Render:
             f = ImageEnhance.Brightness(f).enhance(1.0)
             f = ImageEnhance.Contrast(f).enhance(1.12)
             f = ImageEnhance.Color(f).enhance(1.35)
-            self.fondo_cache[clave_f] = ImageEnhance.Sharpness(f).enhance(1.15)
+            f = ImageEnhance.Sharpness(f).enhance(1.15)
+            mapa_ruta = fondo_esc.get("mapa_fundido")
+            if mapa_ruta and p < 0.6:
+                # cartografia condicional: territorio historico ->
+                # protagonista -> cambio territorial -> acontecimiento.
+                # Fundido suave mapa de epoca a pintura, territorio
+                # resaltado calido, nunca mapa moderno decorativo.
+                mapa = self.cover(self.img(mapa_ruta).convert("RGB"), zoom=1.25 + 0.1 * p,
+                                  shift=round(-160 + 320 * p))
+                mapa = ImageEnhance.Color(mapa).enhance(1.6)
+                mapa = Image.blend(mapa, Image.new("RGB", mapa.size, (214, 150, 70)), 0.22)
+                alfa = max(0.0, 1.0 - p / 0.6) * 0.88
+                f = Image.blend(f.convert("RGB"), mapa, alfa).convert("RGBA")
+            self.fondo_cache[clave_f] = f
             hsv = self.fondo_cache[clave_f].convert("HSV")
             px = list(hsv.resize((54, 96)).getdata())
             self.fondo_stats[idx] = {
