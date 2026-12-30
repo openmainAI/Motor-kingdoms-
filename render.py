@@ -148,6 +148,26 @@ def interpolar_keyframes(keyframes, t):
     return dict(kfs[-1])
 
 
+ENCUADRE_RENDER = {
+ # encuadre plan -> escala protagonista, desplazamiento cx, crop superior
+ "primer_plano": {"escala": 1.42, "dx": 0, "crop_top": 0.55},
+ "primer_plano_tension": {"escala": 1.35, "dx": -90, "crop_top": 0.60},
+ "detalle_objeto_con_actores": {"escala": 0.80, "dx": -210, "crop_top": 1.0},
+ "detalle_objeto": {"escala": 0.62, "dx": -300, "crop_top": 1.0},
+ "plano_general_accion": {"escala": 0.60, "dx": 0, "crop_top": 1.0},
+ "plano_medio_monumental": {"escala": 1.0, "dx": 0, "crop_top": 1.0},
+ "plano_medio_tension_dos_actores": {"escala": 0.88, "dx": -170, "crop_top": 1.0},
+ "busto_o_medio": {"escala": 0.92, "dx": 0, "crop_top": 1.0},
+ "cuerpo_completo": {"escala": 0.98, "dx": 0, "crop_top": 1.0},
+}
+
+def parametros_encuadre(plan_visual, escena_idx):
+    esc = (plan_visual or {}).get("escenas", [])
+    enc = "busto_o_medio"
+    if escena_idx < len(esc):
+        enc = esc[escena_idx].get("direccion", {}).get("encuadre", enc)
+    return enc, ENCUADRE_RENDER.get(enc, ENCUADRE_RENDER["busto_o_medio"])
+
 class Render:
     def __init__(self, base: pathlib.Path, timeline: dict, inventory: dict,
                  sincronizacion: dict | None = None, plan_visual: dict | None = None):
@@ -237,13 +257,19 @@ class Render:
         nombre, zona, anim = actor["nombre"], actor["pos"]["zona"], actor["animacion"]
         ruta_var = self.variantes.get(nombre, {}).get(str(escena_idx),
                                                       self.assets[nombre])
-        clave_var = (nombre, ruta_var)
+        encuadre, enc_p = parametros_encuadre(self.plan_visual, escena_idx)
+        es_prota = actor.get("rol") == "protagonista"
+        clave_var = (nombre, ruta_var, encuadre if es_prota else "rival")
         if clave_var not in self.resize_cache:
             base = self.grado_calido(self.img(ruta_var))
             bbox = base.getchannel("A").getbbox()
             base = base.crop(bbox) if bbox else base
             zoom_enc = float(self.encuadres.get(nombre, {}).get(
                 str(escena_idx), {}).get("zoom", 1.0))
+            if es_prota and enc_p["crop_top"] < 1.0:
+                # primer plano real: recorte superior rostro/hombros
+                base = base.crop((0, 0, base.width,
+                                  round(base.height * enc_p["crop_top"])))
             if zoom_enc > 1.0:  # encuadre distinto: acercamiento al rostro
                 nw, nh = round(base.width / zoom_enc), round(base.height / zoom_enc)
                 base = base.crop(((base.width - nw) // 2, 0,
@@ -254,8 +280,10 @@ class Render:
             margen = int(im.width * 0.15)
             im = im.crop((margen, 0, im.width - margen, im.height))
         alto_base = actor["pos"]["alto"]  # coreografia teatro motor: 70/65/60/45%
-        if actor.get("rol") == "protagonista" and escena_idx < len(self.plan_visual["escenas"]):
-            alto_base = round(alto_base * self.plan_visual["escenas"][escena_idx]
+        if es_prota and escena_idx < len(self.plan_visual["escenas"]):
+            # el encuadre del plan MANDA la composicion del mp4
+            alto_base = round(alto_base * enc_p["escala"]
+                              * self.plan_visual["escenas"][escena_idx]
                               ["evolucion_protagonista"]["escala"])
         entrada_sync = self.entradas.get((escena_idx, nombre))
         # Protagonista tambien entra al nombrarlo; unica excepcion
@@ -278,6 +306,8 @@ class Render:
                 (round(im.width * clave[2] / im.height), clave[2]), Image.LANCZOS)
         r = self.resize_cache[clave]
         cx = actor["pos"]["x"] + actor["pos"]["ancho"] / 2
+        if es_prota:
+            cx += enc_p["dx"]
         estado = self.estado_actor(actor, inicio + t_local)
         if estado:  # keyframes del motor mandan el desplazamiento continuo
             cx += estado["x"] - actor["pos"]["x"]
@@ -306,8 +336,9 @@ class Render:
             self.cache[clave_s] = sombra
         self.paste(canvas, self.cache[clave_s], cx - r.width / 2 + 16, pies - r.height + 18, opacity)
         self.paste(canvas, r, cx - r.width / 2, pies - r.height, opacity)
-        return {"nombre": nombre, "clase": clase, "caja": {"x": cx - r.width // 2, "y": pies - r.height,
-                                           "ancho": r.width, "alto": r.height, "clase": clase}}
+        return {"nombre": nombre, "clase": clase, "encuadre": encuadre,
+                "caja": {"x": cx - r.width // 2, "y": pies - r.height,
+                         "ancho": r.width, "alto": r.height, "clase": clase}}
 
     _gloria_bbox_cache = {}
 
@@ -410,7 +441,9 @@ class Render:
         entrada = self.spring((t_local - offset) / 0.6)
         punch = 1 + 0.09 * math.exp(-((t_local - offset - 0.8) ** 2) / 0.12)
         cfg = self.objeto_cfg.get(nombre, {})
-        alto_base = round(alto_objeto(nombre, cfg) * (0.82 + 0.18 * entrada) * punch
+        enc_obj, _ = parametros_encuadre(self.plan_visual, escena_idx)
+        factor_detalle = 1.35 if enc_obj.startswith("detalle_objeto") else 1.0
+        alto_base = round(alto_objeto(nombre, cfg) * factor_detalle * (0.82 + 0.18 * entrada) * punch
                           * (1 + 0.008 * math.sin(t_local * 2.0)))
         cx0 = cfg.get("cx", 795 if actor["pos"]["zona"] != "izquierda" else 285)
         estado = self.estado_actor(actor, inicio + t_local)
@@ -573,7 +606,19 @@ class Render:
                                        cajas_personaje)
                 if dibujado:
                     objetos_frame.append(dibujado)
+        enc_frame, _ = parametros_encuadre(self.plan_visual, idx)
         self.trace.append({"t": round(t, 4), "escena": idx,
+                           "encuadre_plan": enc_frame,
+                           "composicion": {
+                               "protagonista_alto_px": max(
+                                   [p["caja"]["alto"] for p in personajes_frame],
+                                   default=0),
+                               "objeto_alto_px": max(
+                                   [o["caja"]["alto"] for o in objetos_frame],
+                                   default=0),
+                               "gloria_ancho_px": max(
+                                   [g["ancho_visible_px"] for g in gloria_frame],
+                                   default=0)},
                            "personajes": personajes_frame,
                            "objetos": objetos_frame,
                            "gloria": gloria_frame})

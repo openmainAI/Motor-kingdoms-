@@ -109,7 +109,7 @@ LEXICO = {
  "pueblo": ["pueblo","gente","campesinos","soldados","tercios","ejercito","tropas","multitud"],
 }
 ACCIONES = {
- "entrega": ["entrega","entregar","rinde","rendicion","cede","devuelve"],
+ "entrega": ["entrega","entregar","entrego","entregara","entregase","rinde","rendicion","cede","cedio","devuelve","devolvio"],
  "batalla": ["batalla","guerra","asedio","cercada","ataca","defiende","carga","choque"],
  "coronacion": ["corona","coronado","hereda","proclama","reina","rey de"],
  "expansion": ["conquista","conquistan","expande","anexa","gana territorio","avanzan"],
@@ -125,8 +125,53 @@ def _contiene(voz, palabras):
     return [p for p in palabras
             if re.search(r"(?<![a-z])" + re.escape(p) + r"(?![a-z])", voz)]
 
+NEGACION = ["se nego", "se niega", "no quiso", "no quiere", "nunca entrego",
+            "no entrego", "no entrega", "rehuso", "rechazo entregar"]
+EXIGENCIA = ["exigio", "exige", "demando", "demanda", "ordeno que",
+             "pidio que", "reclamo que", "ultimatum"]
+CAUSA = ["porque", "ya que", "debido a", "a causa de", "por eso"]
+CONSECUENCIA = ["por eso", "entonces", "asi que", "en consecuencia",
+                "de modo que", "por lo tanto"]
+
+def analizar_narrativa(voz_raw: str, llamadas=None) -> dict:
+    """Comprension determinista mejorada: negacion, exigencia,
+    agente/paciente, causa y consecuencia. Distingue entregar vs
+    negarse a entregar vs exigir la entrega: mismo lexico, distinto
+    acontecimiento y distinta representacion visual."""
+    voz = tp.norm(voz_raw)
+    nombrados = [c["nombre"] for c in (llamadas or [])
+                 if c["tipo"] in motor_v6.ASSET_TYPES]
+    # agentes por posicion: nombres propios capitalizados en el texto
+    import re
+    propios = re.findall(r"\b[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+\b", voz_raw)
+    personas = []
+    for n in nombrados + propios:
+        if tp.norm(n) not in [tp.norm(x) for x in personas]:
+            personas.append(n)
+    negada = bool(_contiene(voz, NEGACION)) or "se nego" in voz
+    exigida = bool(_contiene(voz, EXIGENCIA))
+    entrega = bool(_contiene(voz, ACCIONES["entrega"]))
+    if negada and entrega:
+        modalidad, agente = "negativa", (personas[0] if personas else None)
+        paciente = personas[1] if len(personas) > 1 else None
+    elif exigida:
+        modalidad = "exigencia"
+        agente = personas[0] if personas else None
+        paciente = personas[1] if len(personas) > 1 else None
+    elif entrega:
+        modalidad, agente = "entrega_realizada", (personas[0] if personas else None)
+        paciente = personas[1] if len(personas) > 1 else None
+    else:
+        modalidad, agente, paciente = "afirmada", (personas[0] if personas else None), None
+    return {"modalidad": modalidad, "agente": agente, "paciente": paciente,
+            "personas": personas, "negacion": negada, "exigencia": exigida,
+            "causa": _contiene(voz, CAUSA), "consecuencia": _contiene(voz, CONSECUENCIA),
+            "relacion": (f"{agente} -> {modalidad} -> {paciente or 'objeto/territorio'}"
+                         if agente else modalidad)}
+
 def analizar_beat(voz_raw: str, llamadas: list | None = None) -> dict:
     voz = tp.norm(voz_raw)
+    narrativa = analizar_narrativa(voz_raw, llamadas)
     entidades = {tipo: _contiene(voz, pal) for tipo, pal in LEXICO.items()}
     entidades = {k: v for k, v in entidades.items() if v}
     acciones = [a for a, pal in ACCIONES.items() if _contiene(voz, pal)]
@@ -135,7 +180,13 @@ def analizar_beat(voz_raw: str, llamadas: list | None = None) -> dict:
     # Encuadre por significado: objeto de la accion = detalle; batalla/
     # territorio = general; emocion/muerte/encierro = primer plano;
     # coronacion/entrega con actores = medio; resto busto/medio.
-    if "entrega" in acciones and entidades.get("objeto"):
+    if narrativa["modalidad"] == "negativa":
+        encuadre, foco = "primer_plano_tension", "rostro_que_se_niega_objeto_retenido"
+        acciones = ["negativa_entrega"] + [a for a in acciones if a != "entrega"]
+    elif narrativa["modalidad"] == "exigencia":
+        encuadre, foco = "plano_medio_tension_dos_actores", "demandante_frente_a_paciente"
+        acciones = ["exigencia"] + [a for a in acciones if a != "entrega"]
+    elif "entrega" in acciones and entidades.get("objeto"):
         encuadre, foco = "detalle_objeto_con_actores", entidades["objeto"][0]
     elif "batalla" in acciones or "caballeria" in voz or "carga" in voz:
         encuadre, foco = "plano_general_accion", "accion"
@@ -156,6 +207,8 @@ def analizar_beat(voz_raw: str, llamadas: list | None = None) -> dict:
       "primer_plano":"push_in_lento_sobre_rostro",
       "detalle_objeto":"punch_zoom_detalle",
       "plano_medio_monumental":"parallax_gloria_detras_protagonista",
+      "primer_plano_tension":"push_in_rostro_objeto_retenido_sin_entregar",
+      "plano_medio_tension_dos_actores":"parallax_dos_actores_enfrentados",
       "busto_o_medio":"deriva_suave_con_spring_de_entrada"}[encuadre]
     necesarios = []
     for n in nombrados:
@@ -165,7 +218,8 @@ def analizar_beat(voz_raw: str, llamadas: list | None = None) -> dict:
             if not any(tp.norm(n["entidad"]) == p for n in nombrados):
                 necesarios.append({"entidad": p, "tipo": tipo,
                     "por_que": f"la narracion lo menciona ({tipo})"})
-    return {"que_sucede": acciones or ["presentacion"], "entidades": entidades,
+    return {"que_sucede": acciones or ["presentacion"], "narrativa": narrativa,
+            "entidades": entidades,
             "nombrados": nombrados, "elementos_necesarios": necesarios,
             "encuadre": encuadre, "foco": foco, "camara": camara,
             "cartografia": {"usar": cartografia,
@@ -229,3 +283,19 @@ def validar_desglose_modelo(desglose: dict, guion: str) -> dict:
             errores.append("modelo no ordena renders ni publica")
     return {"ok": not errores, "errores": errores,
             "decision_muse": "acepta_o_corrige" if not errores else "rechaza"}
+
+
+EVALUACION_MODELO_API = {
+ "cuando_si": "guiones con negaciones, causas o relaciones que el "
+              "lexico determinista no resuelva, tras medir errores reales",
+ "costo_estimado": "sin conectar: 0. Si se conecta, 1 llamada por guion "
+                   "(~2-5k tokens entrada, ~1k salida JSON) por pieza; "
+                   "precio exacto depende del proveedor y requiere si "
+                   "explicito de Alejandro, cero pesos sin su si",
+ "riesgos": ["inventar hechos historicos", "costo por pieza",
+             "dependencia de proveedor", "latencia", "salida no valida"],
+ "mitigacion": "validador de esquema/entidades, Muse acepta/corrige/"
+               "rechaza, QA independiente bloquea, fallback determinista",
+ "decision": "no conectar todavia: primero cerrar render por encuadre "
+             "y medir errores de comprension en producciones reales",
+}

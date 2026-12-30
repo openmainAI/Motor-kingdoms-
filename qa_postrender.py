@@ -322,6 +322,10 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
                                "gloria_lugares": lugares,
                                "senales_oleo": senales})
     # puerta oleo estricto sobre inventario + senales visuales por frame
+    plan_llega = qa_plan_llega_mp4(
+        {"escenas": list(plan_escenas.values())}, trazabilidad) \
+        if plan_escenas else {"ok": False, "bloqueos": ["sin plan-visual"], "detalle": {}}
+    bloqueos += [f"plan no llega a mp4: {b}" for b in plan_llega["bloqueos"]]
     oleo_errores = oleo_estricto.validar_inventario(inventory, base=base, exigir_contrato=True)
     bloqueos += [f"oleo estricto: {e}" for e in oleo_errores]
     # recorte limpio inventario
@@ -347,6 +351,7 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
                 "invasiones": temporal_rostro["invasiones"][:20]},
             "gloria_medida_por_escena": {str(k): v for k, v in gloria_medida.items()},
             "oleo_estricto_errores": oleo_errores,
+            "plan_llega_mp4": plan_llega,
             "nota_geometrica_subnota": nota_geometrica}
 
 def qa_semantico(plan: dict, sincronizacion: dict | None = None) -> dict:
@@ -384,3 +389,44 @@ def qa_semantico(plan: dict, sincronizacion: dict | None = None) -> dict:
     return {"ok": ok, "promedio": promedio, "notas": notas,
             "bloqueos": bloqueos,
             "veredicto": "ORO" if ok else "BLOQUEADO"}
+
+
+def qa_plan_llega_mp4(plan: dict, trazabilidad: list) -> dict:
+    """El plan semantico debe llegar al mp4: encuadre trazado por
+    frame igual al plan y composicion medida acorde (primer plano
+    protagonista grande, general chico, detalle objeto grande).
+    Sin trazabilidad o encuadre distinto: BLOQUEADO."""
+    bloqueos, detalle = [], {}
+    por_escena = {}
+    for fr in trazabilidad or []:
+        por_escena.setdefault(fr.get("escena"), []).append(fr)
+    for esc in plan.get("escenas", []):
+        idx = esc["escena"]
+        enc_plan = esc.get("direccion", {}).get("encuadre")
+        frames = por_escena.get(idx, [])
+        if not frames:
+            bloqueos.append(f"escena {idx}: plan {enc_plan} sin frames "
+                            "trazados, no llego al mp4")
+            continue
+        encs = {f.get("encuadre_plan") for f in frames}
+        if encs != {enc_plan}:
+            bloqueos.append(f"escena {idx}: encuadre plan {enc_plan} != "
+                            f"render {sorted(str(e) for e in encs)}")
+        prota = max(f.get("composicion", {}).get("protagonista_alto_px", 0)
+                    for f in frames)
+        objeto = max(f.get("composicion", {}).get("objeto_alto_px", 0)
+                     for f in frames)
+        detalle[idx] = {"encuadre": enc_plan, "frames": len(frames),
+                        "protagonista_alto_px": prota,
+                        "objeto_alto_px": objeto}
+        if enc_plan and enc_plan.startswith("primer_plano") and prota < 1050:
+            bloqueos.append(f"escena {idx}: primer plano sin protagonista "
+                            f"grande medido ({prota}px)")
+        if enc_plan == "plano_general_accion" and prota > 1050:
+            bloqueos.append(f"escena {idx}: plano general con protagonista "
+                            f"monumental ({prota}px), no es general")
+        if enc_plan and enc_plan.startswith("detalle_objeto") and objeto                 and objeto < 650:
+            bloqueos.append(f"escena {idx}: detalle sin objeto grande "
+                            f"medido ({objeto}px)")
+    return {"ok": not bloqueos, "bloqueos": bloqueos, "detalle": detalle,
+            "veredicto": "ORO" if not bloqueos else "BLOQUEADO"}
