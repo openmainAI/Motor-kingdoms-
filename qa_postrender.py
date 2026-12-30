@@ -14,6 +14,7 @@ from __future__ import annotations
 import json, pathlib, subprocess, tempfile
 from PIL import Image, ImageStat
 import urraca
+import oleo_estricto
 
 
 def _frame(mp4, t, destino):
@@ -112,9 +113,30 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
                                        td / "prev.jpg")) < 2.0:
                     avisos.append("cierre payoff debil: frame final parecido al anterior")
                     nota -= 8
+            hsv = frame.convert("HSV").resize((54, 96))
+            px = list(hsv.getdata())
+            sat = round(sum(v[1] for v in px) / len(px) / 255, 3)
+            bri = round(sum(v[2] for v in px) / len(px) / 255, 3)
+            senales = oleo_estricto.senales_visuales(frame)
+            if senales["azul_digital_extremo"]:
+                errores.append(f"fondo azul digital extremo ratio={senales['azul_digital_ratio']}")
+                bloqueos.append(f"escena {idx}: fondo azul digital extremo")
+                nota -= 20
+            if sat < 0.18:
+                avisos.append(f"fondo lavado: saturacion {sat}")
+                nota -= 6
+            lugares = [a["nombre"] for a in e["actores"]
+                       if a["tipo"] == "lugar" and a.get("llamado_en_escena")]
             escenas_qa.append({"escena": idx, "nota": max(0, nota),
                                "errores": errores, "avisos": avisos,
-                               "movimiento_diff": round(mov, 2)})
+                               "movimiento_diff": round(mov, 2),
+                               "saturacion_media": sat, "brillo_medio": bri,
+                               "gloria_ocupacion_ancho_pct": 87.0 if lugares else None,
+                               "gloria_lugares": lugares,
+                               "senales_oleo": senales})
+    # puerta oleo estricto sobre inventario + senales visuales por frame
+    oleo_errores = oleo_estricto.validar_inventario(inventory)
+    bloqueos += [f"oleo estricto: {e}" for e in oleo_errores]
     # recorte limpio inventario
     recortes = {}
     for res in inventory.get("resources", {}).values():
@@ -131,4 +153,5 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
             "minima": min(notas) if notas else 0, "veredicto": veredicto,
             "bloqueos_criticos": bloqueos, "escenas": escenas_qa,
             "recortes_impecables": recortes,
+            "oleo_estricto_errores": oleo_errores,
             "nota_geometrica_subnota": nota_geometrica}

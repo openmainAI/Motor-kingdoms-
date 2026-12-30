@@ -36,6 +36,7 @@ except ImportError:  # pragma: no cover - error is exercised by CLI installation
     Image = ImageChops = ImageDraw = ImageOps = None  # type: ignore[assignment]
 
 VERSION = "1.0.0"
+import oleo_estricto
 USER_AGENT = "KingdomsAssetPreparer/1.0 (OpenMontage Muse pipeline)"
 MAX_DOWNLOAD_BYTES = 35 * 1024 * 1024
 MAX_IMAGE_PIXELS = 80_000_000
@@ -790,6 +791,12 @@ def prepare_selected(
         if decision.get("subject_match") is not True or decision.get("style_match") is not True:
             errors.append(f"{item['nombre']}: no se confirmó identidad/estilo histórico")
             continue
+        estilo = decision.get("estilo") or decision.get("origen")
+        oleo_err = oleo_estricto.validar_recurso(
+            item['nombre'], {"estilo": estilo, "qa_visual": score})
+        if oleo_err:
+            errors += oleo_err
+            continue
         candidate_id = decision.get("candidate_id")
         candidate = next((c for c in entry["candidatos"] if c["candidate_id"] == candidate_id), None)
         if candidate is None:
@@ -880,6 +887,8 @@ def prepare_selected(
                 "urraca": _urraca_meta(cutout_path, original_path),
                 "review_contact_sheet": str(prepared_sheet.relative_to(root)),
                 "layers": layers, "qa_template": qa_template,
+                "estilo": oleo_estricto.estilo_de({"estilo": estilo}),
+                "origen": oleo_estricto.estilo_de({"estilo": estilo}),
                 "estado": "PENDIENTE_QA_VISUAL_FINAL",
             }
         except Exception as error:
@@ -917,6 +926,10 @@ def approve_inventory(review_path: str | Path, qa_path: str | Path) -> dict[str,
             errors.append(f"{record['recurso']['nombre']}: QA de fuente debe ser 8–10/10")
         if not license_allowed(record.get("candidate", {}).get("license_name", "")):
             errors.append(f"{record['recurso']['nombre']}: licencia no autorizada en aprobación final")
+        errors += oleo_estricto.validar_recurso(
+            record['recurso']['nombre'],
+            {"estilo": record.get("estilo") or record.get("origen"),
+             "qa_visual": record.get("qa_template", {}).get("source_score", 0)})
         score = result.get("final_score")
         if not isinstance(score, (int, float)) or score < 8 or score > 10:
             errors.append(f"{record['recurso']['nombre']}: QA final debe ser 8–10/10")
@@ -975,6 +988,7 @@ def approve_inventory(review_path: str | Path, qa_path: str | Path) -> dict[str,
             "fecha_consulta_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "escenas": record["recurso"]["escenas"], "capas": record["layers"],
             "qa": {**record["qa_template"], **result}, "estado": "listo",
+            "estilo": record.get("estilo"), "origen": record.get("origen"),
         }
 
     complete = not errors and len(final_resources) == len(review.get("recursos", {}))

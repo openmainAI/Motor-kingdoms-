@@ -11,9 +11,14 @@ visto de Alejandro no se publica.
   2 rondas: Google Flow o HF declarado generado, nunca museo.
 - `motor.py`: guion VOZ/LLAMA -> timeline validado con coreografia de
   teatro Urraca y keyframes por actor. Bloquea inventario incompleto.
+- `oleo_estricto.py`: puerta dura de estilo. Todo elemento en pantalla
+  oleo_museo/pintura_historica/representacion_epoca/flow_declarado/
+  hf_declarado; vector, foto moderna, fondo azul digital o sin estilo
+  bloquea con culpable. Ver MEJORAS-OLEO-ESTRICTO.md.
 - `sincronizador.py`: registro por aparicion contra la voz Whisper,
-  nombres completos y alias, menciones repetidas en orden. Sin Whisper:
-  estimado declarado. Entrada obligatoria sin tiempo bloquea.
+  nombres completos multipalabra, alias y acentos, repeticiones en
+  orden con inicio/fin, alias ambiguos e invalidos rechazados. Sin
+  Whisper: estado INCIERTO sin fabricar tiempos, render bloquea.
 - `director_visual.py`: plan por acontecimiento, obligatorios,
   complementarios con funcion (heraldica, profundidad, objeto primer
   plano), evolucion del protagonista. Salida plan-visual.json.
@@ -33,6 +38,10 @@ visto de Alejandro no se publica.
 - Boabdil v01/v02/v03: borradores sin publicar, v03 8.6/10 honesto.
 - Boabdil v04: con sincronizador, objeto escudo Reyes Catolicos
   1492-1504 CC BY-SA 3.0, director visual y QA post-render.
+- Boabdil v05 premium: variantes y gloria grande, pero escudo vector,
+  foto espada y fondo azul: bloqueada por puerta oleo estricto.
+- Boabdil v06 oleo estricto: escudo/espada/fondo exilio en oleo
+  Pradilla, cierre retrato digno, pasa la puerta nueva.
 - Juana v04: bloqueada inventario 1/5 exacto, huecos Flow/HF pendientes.
 - Banco: indice en banco/indice.json (solo indice en repo, assets en VM).
 

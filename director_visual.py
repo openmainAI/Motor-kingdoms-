@@ -14,6 +14,7 @@ from __future__ import annotations
 import json, pathlib
 import motor as motor_v6
 import timestamps_palabra as tp
+import oleo_estricto
 
 PIERDE = ["entrega", "llora", "exilio", "muere", "cercada", "hambrienta",
           "sin salida", "derrota", "pierde", "encierran", "prision"]
@@ -26,7 +27,8 @@ ENTREGA = ["entrega", "llaves", "rinde", "rendicion"]
 
 def plan(guion: str, inventory: dict) -> dict:
     bloques = motor_v6.parse_bloques(guion)
-    en_inventario = {tp.norm(r.get("nombre", "")) for r in inventory.get("resources", {}).values()}
+    en_inventario = {tp.norm(r.get("nombre", "")) for r in inventory.get("resources", {}).values()
+                     if not oleo_estricto.validar_recurso(r.get("nombre", ""), r)}
     escenas, escala_prota = [], 1.0
     for idx, bloque in enumerate(bloques):
         voz = tp.norm(bloque["voz"])
@@ -57,6 +59,14 @@ def plan(guion: str, inventory: dict) -> dict:
             evolucion = "gana poder: protagonista crece y manda el encuadre"
         else:
             evolucion = "mantiene presencia"
+        for comp in complementarios:
+            if comp["estado"] != "en_inventario":
+                comp["prompt_flow_oleo"] = oleo_estricto.prompt_flow_oleo(
+                    comp.get("recurso_sugerido") or comp["tipo"],
+                    "heraldica y arquitectura de la escena, elemento grande "
+                    "detras del protagonista ocupando mas de 3/4 de pantalla")
+                comp["regla"] = ("complementario solo oleo/epoca/Flow declarado; "
+                                 "sin exacto, generar en Flow y declarar")
         escenas.append({
             "escena": idx, "inicio": bloque["inicio"], "voz": bloque["voz"],
             "obligatorios": obligatorios, "complementarios": complementarios,
@@ -66,7 +76,7 @@ def plan(guion: str, inventory: dict) -> dict:
                                        "descripcion": evolucion},
             "cierre_payoff": idx == len(bloques) - 1})
     return {"version": "1.0.0", "escenas": escenas,
-            "regla": "complementarios solo con identidad exacta/licencia o Flow/HF declarado"}
+            "regla": "oleo estricto: complementarios solo oleo_museo/pintura_historica/representacion_epoca/flow_declarado/hf_declarado; sin exacto, prompt Flow oleo listo"}
 
 
 def guardar(base: pathlib.Path, guion: str, inventory: dict) -> dict:

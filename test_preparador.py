@@ -214,7 +214,7 @@ class PreparadorTests(unittest.TestCase):
         for key, entry in manifest["recursos"].items():
             candidate = entry["candidatos"][0]
             selected[key] = {"candidate_id": candidate["candidate_id"], "approved": True,
-                             "source_score": 7.9, "subject_match": True, "style_match": True}
+                             "source_score": 7.9, "subject_match": True, "style_match": True, "estilo": "oleo_museo"}
         selection = out / "selection.json"
         selection.write_text(json.dumps({"resources": selected}), encoding="utf-8")
         result = preparador.prepare_selected(out / "asset_candidates.json", selection, segmenter=fake_segmenter)
@@ -232,7 +232,7 @@ class PreparadorTests(unittest.TestCase):
         for key, entry in manifest["recursos"].items():
             selected[key] = {"candidate_id": entry["candidatos"][0]["candidate_id"],
                              "approved": True, "source_score": 8.5,
-                             "subject_match": True, "style_match": True,
+                             "subject_match": True, "style_match": True, "estilo": "oleo_museo",
                              "notes": "fuente e identidad comprobadas"}
         selection = out / "selection.json"
         selection.write_text(json.dumps({"resources": selected}), encoding="utf-8")
@@ -246,7 +246,7 @@ class PreparadorTests(unittest.TestCase):
         out, manifest = self._searched()
         selected = {key: {"candidate_id": entry["candidatos"][0]["candidate_id"],
                           "approved": True, "source_score": 8.5,
-                          "subject_match": True, "style_match": True}
+                          "subject_match": True, "style_match": True, "estilo": "oleo_museo"}
                     for key, entry in manifest["recursos"].items()}
         selection = out / "selection.json"
         selection.write_text(json.dumps({"resources": selected}), encoding="utf-8")
@@ -268,7 +268,7 @@ class PreparadorTests(unittest.TestCase):
         out, manifest = self._searched()
         selected = {key: {"candidate_id": entry["candidatos"][0]["candidate_id"],
                           "approved": True, "source_score": 8.5,
-                          "subject_match": True, "style_match": True}
+                          "subject_match": True, "style_match": True, "estilo": "oleo_museo"}
                     for key, entry in manifest["recursos"].items()}
         selection = out / "selection.json"
         selection.write_text(json.dumps({"resources": selected}), encoding="utf-8")
@@ -284,7 +284,7 @@ class PreparadorTests(unittest.TestCase):
         out, manifest = self._searched()
         selected = {key: {"candidate_id": entry["candidatos"][0]["candidate_id"],
                           "approved": True, "source_score": 8.5,
-                          "subject_match": True, "style_match": True}
+                          "subject_match": True, "style_match": True, "estilo": "oleo_museo"}
                     for key, entry in manifest["recursos"].items()}
         selection = out / "selection.json"
         selection.write_text(json.dumps({"resources": selected}), encoding="utf-8")
@@ -304,7 +304,7 @@ class PreparadorTests(unittest.TestCase):
         out, manifest = self._searched()
         selected = {key: {"candidate_id": entry["candidatos"][0]["candidate_id"],
                           "approved": True, "source_score": 8.5,
-                          "subject_match": True, "style_match": True}
+                          "subject_match": True, "style_match": True, "estilo": "oleo_museo"}
                     for key, entry in manifest["recursos"].items()}
         selection = out / "selection.json"
         selection.write_text(json.dumps({"resources": selected}), encoding="utf-8")
@@ -326,7 +326,7 @@ class PreparadorTests(unittest.TestCase):
         out, manifest = self._searched()
         selected = {key: {"candidate_id": entry["candidatos"][0]["candidate_id"],
                           "approved": True, "source_score": 8.7,
-                          "subject_match": True, "style_match": True}
+                          "subject_match": True, "style_match": True, "estilo": "oleo_museo"}
                     for key, entry in manifest["recursos"].items()}
         selection = out / "selection.json"
         selection.write_text(json.dumps({"resources": selected}), encoding="utf-8")

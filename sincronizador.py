@@ -57,6 +57,42 @@ def _menciones(palabras: list[dict], alias: list[str]) -> list[dict]:
     return sorted(out, key=lambda m: m["inicio"])
 
 
+def validar_palabras(palabras, duracion=0) -> list[str]:
+    """Timestamps invalidos rechazados: no numericos, fin<inicio,
+    negativos, fuera de duracion o desordenados."""
+    errores, anterior = [], -1.0
+    for i, w in enumerate(palabras or []):
+        ini, fin = w.get("inicio"), w.get("fin")
+        if not isinstance(ini, (int, float)) or not isinstance(fin, (int, float)):
+            errores.append(f"palabra {i} '{w.get('palabra')}': timestamp no numerico")
+            continue
+        if ini < 0 or fin < ini:
+            errores.append(f"palabra {i} '{w.get('palabra')}': timestamp invalido {ini}-{fin}")
+        if duracion and fin > duracion + 0.5:
+            errores.append(f"palabra {i} '{w.get('palabra')}': fin {fin} fuera de duracion {duracion}")
+        if ini < anterior - 0.5:  # solape Whisper real <=0.32s; grueso se rechaza
+            errores.append(f"palabra {i} '{w.get('palabra')}': timestamps desordenados")
+        anterior = max(anterior, ini)
+    return errores
+
+
+def alias_ambiguos(guion: str, inventory: dict) -> list[str]:
+    """Alias compartido por dos entidades llamadas: ambiguo, se declara
+    y bloquea en vez de asignar la mencion a quien no es."""
+    nombres = []
+    for bloque in motor_v6.parse_bloques(guion):
+        for c in bloque["llamadas"]:
+            if c["tipo"] in motor_v6.ASSET_TYPES and c["nombre"] not in nombres:
+                nombres.append(c["nombre"])
+    dueno, errores = {}, []
+    for nombre in nombres:
+        for a in _alias_de(nombre, inventory):
+            if a in dueno and dueno[a] != nombre:
+                errores.append(f"alias ambiguo '{a}': lo reclaman {dueno[a]} y {nombre}")
+            dueno.setdefault(a, nombre)
+    return errores
+
+
 def registro(guion: str, inventory: dict, palabras: list[dict] | None = None,
              duracion: float = 0, voz: str | pathlib.Path | None = None) -> dict:
     bloques = motor_v6.parse_bloques(guion)
@@ -70,9 +106,15 @@ def registro(guion: str, inventory: dict, palabras: list[dict] | None = None,
         except Exception as error:  # sin clave o 403: estimado declarado
             hueco, palabras = str(error), None
     if palabras is None:
-        fuente = "reparto-por-palabras-estimado"
+        fuente = "sin-whisper-incierto"
     menciones_cache, contador = {}, {}
-    apariciones, errores = [], []
+    apariciones = []
+    errores = alias_ambiguos(guion, inventory)
+    if palabras:
+        errores += validar_palabras(palabras, duracion)
+        if errores and any("timestamp" in e or "desordenados" in e for e in errores):
+            palabras = None
+            fuente = "timestamps-invalidos-incierto"
     for idx, bloque in enumerate(bloques):
         fin_bloque = bloque["fin"] if bloque["fin"] is not None else duracion
         for call in bloque["llamadas"]:
@@ -106,17 +148,15 @@ def registro(guion: str, inventory: dict, palabras: list[dict] | None = None,
                     "entrada_visual": round(entrada, 3),
                     "confianza": 0.95, "fuente_tiempo": fuente,
                     "alias_usado": mencion["alias"], "recurso": nombre})
-            elif fuente == "reparto-por-palabras-estimado":
-                est = tp.reparto_por_palabras(
-                    bloque["voz"], bloque["inicio"], fin_bloque or bloque["inicio"] + 3,
-                    [nombre]).get(nombre)
-                if est is None:  # no nombrado en el bloque: entra al inicio, declarado
-                    est = bloque["inicio"]
+            elif fuente.endswith("incierto"):
+                # INCIERTO: sin Whisper no se fabrican tiempos; render bloquea
+                errores.append(f"{nombre} escena {idx}: INCIERTO sin Whisper, "
+                               "entrada sin tiempo verificable")
                 apariciones.append({
                     "entidad": nombre, "tipo": tipo, "mencion_numero": n,
-                    "escena": idx, "inicio_voz": est, "fin_voz": None,
-                    "entrada_visual": est, "confianza": 0.5,
-                    "fuente_tiempo": fuente, "incertidumbre_s": 1.0,
+                    "escena": idx, "inicio_voz": None, "fin_voz": None,
+                    "entrada_visual": None, "confianza": 0.0,
+                    "fuente_tiempo": fuente, "estado": "INCIERTO",
                     "recurso": nombre})
             elif n > 1:
                 # ya esta en escena: presencia continua, no necesita
@@ -134,9 +174,9 @@ def registro(guion: str, inventory: dict, palabras: list[dict] | None = None,
                     "escena": idx, "inicio_voz": None, "fin_voz": None,
                     "entrada_visual": None, "confianza": 0.0,
                     "fuente_tiempo": fuente, "recurso": nombre})
+    estado = "INCIERTO" if fuente.endswith("incierto") else "SINCRONIZADO"
     return {"fuente": fuente, "hueco": hueco, "apariciones": apariciones,
-            "errores": errores,
-            "estimado": fuente == "reparto-por-palabras-estimado"}
+            "errores": errores, "estado": estado, "estimado": False}
 
 
 def cargar_o_generar(base: pathlib.Path, guion: str, inventory: dict,

@@ -22,6 +22,7 @@ import timestamps_palabra
 import sincronizador
 import director_visual
 import qa_postrender
+import oleo_estricto
 
 W, H, FPS = 1080, 1920, 30
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
@@ -29,15 +30,9 @@ ORIGENES_GENERADOS = {"flow_declarado", "hf_declarado"}
 
 
 def gate_inventario(inventory: dict) -> list[str]:
-    errores = []
-    for clave, res in inventory.get("resources", {}).items():
-        origen = res.get("origen", "museo")
-        if origen in ORIGENES_GENERADOS:
-            if res.get("qa_visual", 0) < 8:
-                errores.append(f"{clave}: {origen} sin QA visual 8+ declarado")
-        elif "flow" in str(res.get("fuente", "")).casefold() or "generado" in str(res.get("licencia", "")).casefold():
-            errores.append(f"{clave}: generado sin marca flow_declarado/hf_declarado")
-    return errores
+    """Puerta oleo estricto: bloquea mp4 si algun elemento no es
+    oleo/epoca/Flow declarado, con elemento culpable en el error."""
+    return oleo_estricto.validar_inventario(inventory)
 
 
 def interpolar_keyframes(keyframes, t):
@@ -79,9 +74,19 @@ class Render:
                          for a in (sincronizacion or {}).get("apariciones", [])
                          if a.get("entrada_visual") is not None}
         self.assets, self.originales = {}, {}
+        self.variantes = {}
         for res in inventory["resources"].values():
             self.assets[res["nombre"]] = res["asset"]
             self.originales[res["nombre"]] = res.get("original") or res["asset"]
+            if res.get("variantes_por_escena"):
+                self.variantes[res["nombre"]] = {
+                    str(k): v for k, v in res["variantes_por_escena"].items()}
+        self.objeto_cfg = {r["nombre"]: r.get("objeto_render", {})
+                           for r in inventory["resources"].values()}
+        self.fondos_por_escena = {
+            str(k): v for k, v in inventory.get("fondos_por_escena", {}).items()}
+        self.fondo_stats = {}
+        self.gloria_ocupacion = {}
         self.cache, self.resize_cache, self.fondo_cache = {}, {}, {}
         self.nombrados = {}
         whisper = base / "whisper-palabras.json"
@@ -121,11 +126,14 @@ class Render:
 
     def personaje(self, canvas, actor, t_local, dur, inicio=0, escena_idx=0):
         nombre, zona, anim = actor["nombre"], actor["pos"]["zona"], actor["animacion"]
-        if nombre not in self.resize_cache:
-            base = self.img(self.assets[nombre])
+        ruta_var = self.variantes.get(nombre, {}).get(str(escena_idx),
+                                                      self.assets[nombre])
+        clave_var = (nombre, ruta_var)
+        if clave_var not in self.resize_cache:
+            base = self.img(ruta_var)
             bbox = base.getchannel("A").getbbox()
-            self.resize_cache[nombre] = base.crop(bbox) if bbox else base
-        im = self.resize_cache[nombre]
+            self.resize_cache[clave_var] = base.crop(bbox) if bbox else base
+        im = self.resize_cache[clave_var]
         if im.width / max(1, im.height) > 0.75:  # busto: recorte central, ocultar corte
             margen = int(im.width * 0.15)
             im = im.crop((margen, 0, im.width - margen, im.height))
@@ -143,10 +151,10 @@ class Render:
         punch = 1 + 0.035 * math.exp(-((t_local - dur * 0.55) ** 2) / 0.08)
         alto = round(alto_base * (0.86 + 0.14 * entrada) * punch
                      * (1 + 0.006 * math.sin(t_local * 2.2)))  # bob: nada quieto
-        clave = (nombre, round(alto / 8) * 8)
+        clave = (nombre, ruta_var, round(alto / 8) * 8)
         if clave not in self.resize_cache:
             self.resize_cache[clave] = im.resize(
-                (round(im.width * clave[1] / im.height), clave[1]), Image.LANCZOS)
+                (round(im.width * clave[2] / im.height), clave[2]), Image.LANCZOS)
         r = self.resize_cache[clave]
         cx = actor["pos"]["x"] + actor["pos"]["ancho"] / 2
         estado = self.estado_actor(actor, inicio + t_local)
@@ -160,15 +168,15 @@ class Render:
         if actor.get("sale"):
             cx -= round(max(0, t_local - (dur - 1.4)) * 130)
             opacity = max(0.0, 1 - max(0, t_local - (dur - 1.2)) / 1.2)
-        clase = self.cache.get(("clase", nombre))
+        clase = self.cache.get(("clase", nombre, ruta_var))
         if clase is None:
             try:
-                clase = urraca.clasificar_recorte(self.base / self.assets[nombre])["clase"]
+                clase = urraca.clasificar_recorte(self.base / ruta_var)["clase"]
             except Exception:
                 clase = "medio_cuerpo"
-            self.cache[("clase", nombre)] = clase
+            self.cache[("clase", nombre, ruta_var)] = clase
         pies = (1980 if clase == "busto" else 1710) + round(7 * math.sin(t_local * 1.9))
-        clave_s = ("sombra", nombre, r.size)
+        clave_s = ("sombra", nombre, ruta_var, r.size)
         if clave_s not in self.cache:
             sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
             sombra.putalpha(r.getchannel("A").point(lambda v: int(v * 0.45))
@@ -184,8 +192,8 @@ class Render:
         ruta = self.assets[actor["nombre"]]
         if ("gloria", ruta) in self.cache:
             im = self.cache[("gloria", ruta)]
-            ancho = 560
-            alto = min(round(im.height * ancho / im.width), 440)
+            ancho = 940
+            alto = min(round(im.height * ancho / im.width), 1180)
             ancho = round(im.width * alto / im.height)
             entrada = self.spring((t_local - max(0.0, (self.nombrados.get(actor["nombre"]) or inicio) - inicio)) / 0.7) if t_local >= max(0.0, (self.nombrados.get(actor["nombre"]) or inicio) - inicio) else 0
             if entrada == 0:
@@ -195,8 +203,8 @@ class Render:
             if clave_r not in self.cache:
                 self.cache[clave_r] = im.resize((round(ancho * escala), round(alto * escala)), Image.LANCZOS)
             r = self.cache[clave_r]
-            cx = 285 if actor["pos"]["zona"] in ("izquierda", "fondo-izquierda") else 795
-            cy = 520 + round(8 * math.sin(t_local * 1.6 + 1))
+            cx = 430 if actor["pos"]["zona"] in ("izquierda", "fondo-izquierda") else 650
+            cy = 800 + round(8 * math.sin(t_local * 1.6 + 1))
             clave_s = ("gloria_sombra", ruta, r.size)
             if clave_s not in self.cache:
                 sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
@@ -216,8 +224,8 @@ class Render:
         if bbox:
             im = im.crop(bbox)
         self.cache[("gloria", ruta)] = im
-        ancho = 560
-        alto = min(round(im.height * ancho / im.width), 440)
+        ancho = 940
+        alto = min(round(im.height * ancho / im.width), 1180)
         ancho = round(im.width * alto / im.height)
         offset = max(0.0, (self.nombrados.get(actor["nombre"]) or inicio) - inicio)
         if t_local < offset:
@@ -225,8 +233,8 @@ class Render:
         entrada = self.spring((t_local - offset) / 0.7)
         escala = 0.9 + 0.1 * entrada
         r = im.resize((round(ancho * escala), round(alto * escala)), Image.LANCZOS)
-        cx = 285 if actor["pos"]["zona"] in ("izquierda", "fondo-izquierda") else 795
-        cy = 520 + round(8 * math.sin(t_local * 1.6 + 1))
+        cx = 430 if actor["pos"]["zona"] in ("izquierda", "fondo-izquierda") else 650
+        cy = 800 + round(8 * math.sin(t_local * 1.6 + 1))
         sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
         sombra.putalpha(r.getchannel("A").point(lambda v: int(v * 0.45))
                         .filter(ImageFilter.GaussianBlur(14)))
@@ -248,18 +256,19 @@ class Render:
             im = im.crop(bbox)
         entrada = self.spring((t_local - offset) / 0.6)
         punch = 1 + 0.09 * math.exp(-((t_local - offset - 0.8) ** 2) / 0.12)
-        alto = round(430 * (0.82 + 0.18 * entrada) * punch
+        cfg = self.objeto_cfg.get(nombre, {})
+        alto = round(cfg.get("alto", 780) * (0.82 + 0.18 * entrada) * punch
                      * (1 + 0.008 * math.sin(t_local * 2.0)))
         clave = ("objeto", nombre, round(alto / 8) * 8)
         if clave not in self.resize_cache:
             self.resize_cache[clave] = im.resize(
                 (round(im.width * clave[2] / im.height), clave[2]), Image.LANCZOS)
         r = self.resize_cache[clave]
-        cx = 795 if actor["pos"]["zona"] != "izquierda" else 285
+        cx = cfg.get("cx", 795 if actor["pos"]["zona"] != "izquierda" else 285)
         estado = self.estado_actor(actor, inicio + t_local)
         if estado:
             cx += max(-120, min(120, estado["x"] - actor["pos"]["x"]))
-        cy = 1080 + round(9 * math.sin(t_local * 1.7))
+        cy = cfg.get("cy", 1040) + round(9 * math.sin(t_local * 1.7))
         opacity = min(1.0, entrada + 0.4)
         if t_local > dur - 0.7:  # salida suave
             opacity *= max(0.0, (dur - t_local) / 0.7)
@@ -296,13 +305,25 @@ class Render:
         p = t_local / dur if dur else 0
         fondo_nombre = next((a["nombre"] for a in e["actores"] if a["tipo"] == "lugar"),
                             e["actores"][0]["nombre"])
-        clave_f = (fondo_nombre, round(p * 12))
+        fondo_esc = self.fondos_por_escena.get(str(idx), {})
+        fondo_ruta = fondo_esc.get("path") or self.originales[fondo_nombre]
+        clave_f = (fondo_ruta, idx, round(p * 12))
         if clave_f not in self.fondo_cache:
-            f = self.cover(self.img(self.originales[fondo_nombre]),
-                           zoom=1.02 + 0.07 * p, shift=round(26 * math.sin(p * math.pi)))
-            f = f.filter(ImageFilter.GaussianBlur(5))
-            f = ImageEnhance.Brightness(f).enhance(0.52)
-            self.fondo_cache[clave_f] = ImageEnhance.Color(f).enhance(0.9)
+            f = self.cover(self.img(fondo_ruta),
+                           zoom=fondo_esc.get("zoom", 1.02) + 0.07 * p,
+                           shift=fondo_esc.get("shift", 0) + round(26 * math.sin(p * math.pi)))
+            # fondo VIVIDO base Urraca: saturado, luz calida, contraste alto
+            f = f.filter(ImageFilter.GaussianBlur(2))
+            f = ImageEnhance.Brightness(f).enhance(0.88)
+            f = ImageEnhance.Contrast(f).enhance(1.16)
+            f = ImageEnhance.Color(f).enhance(1.42)
+            self.fondo_cache[clave_f] = ImageEnhance.Sharpness(f).enhance(1.25)
+            hsv = self.fondo_cache[clave_f].convert("HSV")
+            px = list(hsv.resize((54, 96)).getdata())
+            self.fondo_stats[idx] = {
+                "saturacion_media": round(sum(v[1] for v in px) / len(px) / 255, 3),
+                "brillo_medio": round(sum(v[2] for v in px) / len(px) / 255, 3),
+                "fondo": fondo_ruta}
         canvas = self.fondo_cache[clave_f].convert("RGBA")
         if "vineta" not in self.fondo_cache:
             vig = Image.new("L", (W, H), 0)
@@ -315,6 +336,9 @@ class Render:
             # (keyframes en la escena); no persisten como pegatina
             if actor["tipo"] == "lugar" and actor.get("llamado_en_escena"):
                 self.gloria(canvas, actor, t_local, e["inicio"])
+                self.gloria_ocupacion[idx] = {
+                    "lugar": actor["nombre"], "ancho_px": 940,
+                    "ocupacion_ancho_pct": round(940 / W * 100, 1)}
         for actor in e["actores"]:
             if actor["tipo"] == "personaje":
                 self.personaje(canvas, actor, t_local, dur, e["inicio"], idx)
@@ -359,12 +383,16 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
                               prota0 is not None)
     if not hook["ok"]:
         return {"ok": False, "errores": hook["errores"], "hook_frame0": hook}
+    rutas_gate = [(res["nombre"], res["asset"]) for res in inventory["resources"].values()]
     for res in inventory["resources"].values():
-        ruta = base / res["asset"]
+        for esc, ruta_var in (res.get("variantes_por_escena") or {}).items():
+            rutas_gate.append((f"{res['nombre']} variante escena {esc}", ruta_var))
+    for nombre_gate, asset_gate in rutas_gate:
+        ruta = base / asset_gate
         if ruta.suffix.lower() == ".png":
             imp = urraca.recorte_impecable(ruta)
             if not imp["impecable"]:
-                return {"ok": False, "errores": [f"{res['nombre']}: recorte no impecable, "
+                return {"ok": False, "errores": [f"{nombre_gate}: recorte no impecable, "
                         "cambiar obra o Flow/HF declarado: " + "; ".join(imp["errores"])]}
     sincronizacion = sincronizador.cargar_o_generar(base, guion, inventory, duracion, voz)
     if sincronizacion["errores"]:
@@ -396,7 +424,9 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
             "qa_notas": [n["nota"] for n in notas], "puerta_qa": puerta,
             "hook_frame0": hook, "sincronizacion_fuente": sincronizacion["fuente"],
             "sincronizacion_estimada": sincronizacion["estimado"],
-            "qa_postrender": qa_post}
+            "qa_postrender": qa_post,
+            "fondo_vivido_por_escena": r.fondo_stats,
+            "gloria_ocupacion_por_escena": r.gloria_ocupacion}
 
 
 def main() -> int:

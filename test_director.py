@@ -31,10 +31,12 @@ class DirectorTests(unittest.TestCase):
         self.assertEqual(escudo["alias_usado"], "llaves de la alhambra")
         self.assertEqual(escudo["confianza"], 0.95)
 
-    def test_sincronizador_estimado_declarado(self):
+    def test_sincronizador_sin_whisper_incierto(self):
         reg = sincronizador.registro(GUION, INV, None, 12.0, voz=None)
-        self.assertTrue(reg["estimado"])
-        self.assertTrue(all(a["confianza"] <= 0.5 for a in reg["apariciones"]))
+        self.assertEqual(reg["estado"], "INCIERTO")
+        self.assertTrue(reg["errores"])  # render bloquea
+        self.assertTrue(all(a["entrada_visual"] is None
+                            for a in reg["apariciones"]))  # sin fabricar tiempos
 
     def test_interpolador_continuidad(self):
         kfs = [{"t": 5.0, "x": 100, "y": 200, "escala": 1.0, "opacidad": 0.0, "easing": "ease-out"},
