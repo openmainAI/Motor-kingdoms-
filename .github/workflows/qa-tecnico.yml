@@ -1,0 +1,40 @@
+name: QA tecnico MP4 Kingdoms
+
+on:
+  push:
+    branches: [motor-v6]
+    paths:
+      - "qa_tecnico.py"
+      - "test_qa_tecnico.py"
+      - "render.py"
+      - ".github/workflows/qa-tecnico.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "qa_tecnico.py"
+      - "test_qa_tecnico.py"
+      - "render.py"
+      - ".github/workflows/qa-tecnico.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  qa-tecnico:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg
+      - name: Ejecutar pruebas MP4 sinteticas
+        run: python -m unittest -v test_qa_tecnico
+      - name: Compilar puerta e integracion
+        run: python -m py_compile qa_tecnico.py test_qa_tecnico.py render.py
