@@ -989,6 +989,35 @@ def approve_inventory(review_path: str | Path, qa_path: str | Path) -> dict[str,
             "escenas": record["recurso"]["escenas"], "capas": record["layers"],
             "qa": {**record["qa_template"], **result}, "estado": "listo",
             "estilo": record.get("estilo"), "origen": record.get("origen"),
+            # visual_contract oleo estricto: procedencia + revision Muse
+            # por SHA. Si decision no trae medium/style_score>=9, el
+            # render bloquea hasta re-revisar; no se maquilla.
+            "visual_contract": {
+                "render_style": "historical_oil",
+                "source_kind": {
+                    "oleo_museo": "museum_oil",
+                    "pintura_historica": "historical_painting",
+                    "representacion_epoca": "period_representation",
+                    "flow_declarado": "google_flow_oil",
+                    "hf_declarado": "hf_oil",
+                }.get(record.get("estilo"), record.get("estilo")),
+                "medium": record.get("seleccion", {}).get("medium", ""),
+                "source_url": record["candidate"].get("page_url", ""),
+                "rights_status": "verified" if license_allowed(
+                    record["candidate"].get("license_name", "")) else "unverified",
+                "vector_art": False, "modern_photo": False,
+                "digital_flat": False, "cgi_3d": False,
+                "style_score": record.get("seleccion", {}).get("style_score"),
+                "reviewer": "Muse" if record.get("seleccion", {}).get(
+                    "style_score") else "",
+                "reviewed_asset_sha256": record.get("cutout_sha256")
+                    or record.get("original_sha256"),
+                "provider": record.get("seleccion", {}).get("provider", ""),
+                "prompt_sha256": record.get("seleccion", {}).get(
+                    "prompt_sha256", ""),
+                "generation_declared": bool(record.get("seleccion", {}).get(
+                    "generation_declared")),
+            },
         }
 
     complete = not errors and len(final_resources) == len(review.get("recursos", {}))

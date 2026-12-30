@@ -3,8 +3,21 @@ from PIL import Image
 import oleo_estricto, render, director_visual
 
 
+def contrato(**kw):
+    c = {"render_style": "historical_oil", "source_kind": "museum_oil",
+         "medium": "óleo sobre lienzo", "source_url": "https://example.org/obra",
+         "rights_status": "verified", "vector_art": False,
+         "modern_photo": False, "digital_flat": False, "cgi_3d": False,
+         "style_score": 9.2, "reviewer": "Muse",
+         "reviewed_asset_sha256": "a" * 64}
+    c.update(kw)
+    return c
+
+
 def inv(recurso):
-    return {"resources": {"escudo": {"nombre": "Escudo", **recurso}}}
+    base = {"asset": "escudo.png", "visual_contract": contrato()}
+    base.update(recurso)
+    return {"resources": {"escudo": {"nombre": "Escudo", **base}}}
 
 
 class OleoEstrictoTests(unittest.TestCase):
@@ -28,10 +41,14 @@ class OleoEstrictoTests(unittest.TestCase):
         self.assertTrue(any("sin estilo declarado" in e for e in errores))
 
     def test_flow_declarado_aceptado_con_qa(self):
+        flow = contrato(source_kind="google_flow_oil", provider="Google Flow",
+                        prompt_sha256="b" * 64, generation_declared=True)
         self.assertEqual(render.gate_inventario(
-            inv({"origen": "flow_declarado", "qa_visual": 9})), [])
+            inv({"origen": "flow_declarado", "qa_visual": 9,
+                 "visual_contract": flow})), [])
         self.assertTrue(render.gate_inventario(
-            inv({"origen": "flow_declarado", "qa_visual": 7})))
+            inv({"origen": "flow_declarado", "qa_visual": 7,
+                 "visual_contract": flow})))
 
     def test_oleo_museo_aceptado(self):
         self.assertEqual(render.gate_inventario(
@@ -41,7 +58,8 @@ class OleoEstrictoTests(unittest.TestCase):
 
     def test_fondo_sin_estilo_bloquea(self):
         i = inv({"estilo": "oleo_museo"})
-        i["fondos_por_escena"] = {"5": {"path": "exilio.jpg"}}
+        i["fondos_por_escena"] = {"5": {"path": "exilio.jpg",
+                                        "visual_contract": contrato()}}
         self.assertTrue(any("fondo escena 5" in e
                             for e in render.gate_inventario(i)))
 

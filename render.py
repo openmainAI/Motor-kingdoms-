@@ -29,10 +29,66 @@ FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
 ORIGENES_GENERADOS = {"flow_declarado", "hf_declarado"}
 
 
-def gate_inventario(inventory: dict) -> list[str]:
-    """Puerta oleo estricto: bloquea mp4 si algun elemento no es
-    oleo/epoca/Flow declarado, con elemento culpable en el error."""
-    return oleo_estricto.validar_inventario(inventory)
+GLORIA_ANCHO = 940  # 87% de 1080, >76% (821px) base Urraca castillos
+GLORIA_MIN_PX = 821
+
+
+def gate_inventario(inventory: dict, base=None) -> list[str]:
+    """Puerta oleo estricto con visual_contract: bloquea mp4 antes de
+    ffmpeg si algun elemento no es oleo/epoca/Flow declarado con
+    procedencia, style_score>=9, revision Muse y SHA aprobado."""
+    return oleo_estricto.validar_inventario(
+        inventory, base=base, exigir_contrato=True)
+
+
+def variante_para_escena(recurso: dict, escena_idx: int) -> str:
+    """Variante del protagonista por acontecimiento/escena, no un
+    unico asset estatico por nombre."""
+    variantes = recurso.get("variantes_por_escena") or {}
+    return variantes.get(str(escena_idx), recurso["asset"])
+
+
+def caja_rostro(caja: dict) -> dict:
+    """Aproximacion facial: tercio superior, 60% central del ancho."""
+    return {"x": caja["x"] + caja["ancho"] * 0.2, "y": caja["y"],
+            "ancho": caja["ancho"] * 0.6, "alto": caja["alto"] * 0.35}
+
+
+def _intersecta(a: dict, b: dict) -> bool:
+    return not (a["x"] + a["ancho"] <= b["x"] or b["x"] + b["ancho"] <= a["x"]
+                or a["y"] + a["alto"] <= b["y"] or b["y"] + b["alto"] <= a["y"])
+
+
+def recolocar_objeto_fuera_rostro(caja_obj: dict, cajas_personaje: list):
+    """Si el objeto invade ojos/nariz/boca, se desplaza lateral hasta
+    salir del rostro; devuelve (caja, recolocado, sigue_invadiendo)."""
+    caja = dict(caja_obj)
+    rostros = [caja_rostro(c) for c in cajas_personaje]
+    if not any(_intersecta(caja, r) for r in rostros):
+        return caja, False, False
+    for desplazamiento in (260, -260, 420, -420, 560, -560):
+        candidata = dict(caja, x=caja["x"] + desplazamiento)
+        if candidata["x"] < 0 or candidata["x"] + candidata["ancho"] > W:
+            continue
+        if not any(_intersecta(candidata, r) for r in rostros):
+            return candidata, True, False
+    return caja, False, True
+
+
+def alto_objeto(nombre: str, cfg: dict) -> int:
+    """Tamano segun tipo de objeto y llamada narrativa, no fijo."""
+    if cfg.get("alto"):
+        return int(cfg["alto"])
+    n = nombre.lower()
+    if "estandarte" in n or "bandera" in n:
+        return 840
+    if "escudo" in n:
+        return 760
+    if "espada" in n:
+        return 680
+    if "corona" in n:
+        return 520
+    return 640
 
 
 def interpolar_keyframes(keyframes, t):
@@ -88,12 +144,10 @@ class Render:
         self.fondo_stats = {}
         self.gloria_ocupacion = {}
         self.cache, self.resize_cache, self.fondo_cache = {}, {}, {}
-        self.nombrados = {}
-        whisper = base / "whisper-palabras.json"
-        if whisper.exists():
-            palabras = timestamps_palabra.cargar_whisper_json(whisper)
-            self.nombrados = timestamps_palabra.nombrar(
-                palabras, list(self.assets.keys()))
+        # Entradas SOLO del registro sincronizador (protagonista,
+        # lugares y objetos mismo registro); nada de nombrar()
+        # primera palabra.
+        self.objeto_rostro = {}
 
     def img(self, path):
         if path not in self.cache:
@@ -142,9 +196,13 @@ class Render:
             alto_base = round(alto_base * self.plan_visual["escenas"][escena_idx]
                               ["evolucion_protagonista"]["escala"])
         entrada_sync = self.entradas.get((escena_idx, nombre))
-        offset = 0 if actor.get("rol") == "protagonista" else max(
-            0.0, (entrada_sync if entrada_sync is not None
-                  else (self.nombrados.get(nombre) or inicio)) - inicio)
+        # Protagonista tambien entra al nombrarlo; unica excepcion
+        # hook frame 0 escena 0, presente desde t=0 base Urraca.
+        if actor.get("rol") == "protagonista" and escena_idx == 0:
+            offset = 0.0
+        else:
+            offset = max(0.0, (entrada_sync if entrada_sync is not None
+                               else inicio) - inicio)
         if t_local < offset:
             return {"nombre": nombre, "caja": {"x": 0, "y": 0, "ancho": 1, "alto": 1}}
         entrada = self.spring((t_local - offset) / 0.65)
@@ -187,15 +245,17 @@ class Render:
         return {"nombre": nombre, "caja": {"x": cx - r.width // 2, "y": pies - r.height,
                                            "ancho": r.width, "alto": r.height}}
 
-    def gloria(self, canvas, actor, t_local, inicio=0):
+    def gloria(self, canvas, actor, t_local, inicio=0, escena_idx=0):
         """Lugar en gloria TODO recortado: silueta/mascara suave, sin tarjeta."""
         ruta = self.assets[actor["nombre"]]
         if ("gloria", ruta) in self.cache:
             im = self.cache[("gloria", ruta)]
-            ancho = 940
+            ancho = GLORIA_ANCHO
             alto = min(round(im.height * ancho / im.width), 1180)
             ancho = round(im.width * alto / im.height)
-            entrada = self.spring((t_local - max(0.0, (self.nombrados.get(actor["nombre"]) or inicio) - inicio)) / 0.7) if t_local >= max(0.0, (self.nombrados.get(actor["nombre"]) or inicio) - inicio) else 0
+            entrada_sync = self.entradas.get((escena_idx, actor["nombre"]))
+            offset = max(0.0, (entrada_sync if entrada_sync is not None else inicio) - inicio)
+            entrada = self.spring((t_local - offset) / 0.7) if t_local >= offset else 0
             if entrada == 0:
                 return
             escala = 0.9 + 0.1 * entrada
@@ -224,10 +284,11 @@ class Render:
         if bbox:
             im = im.crop(bbox)
         self.cache[("gloria", ruta)] = im
-        ancho = 940
+        ancho = GLORIA_ANCHO
         alto = min(round(im.height * ancho / im.width), 1180)
         ancho = round(im.width * alto / im.height)
-        offset = max(0.0, (self.nombrados.get(actor["nombre"]) or inicio) - inicio)
+        entrada_sync = self.entradas.get((escena_idx, actor["nombre"]))
+        offset = max(0.0, (entrada_sync if entrada_sync is not None else inicio) - inicio)
         if t_local < offset:
             return
         entrada = self.spring((t_local - offset) / 0.7)
@@ -241,7 +302,8 @@ class Render:
         self.paste(canvas, sombra, cx - r.width / 2 + 14, cy - r.height / 2 + 16, min(1, entrada + 0.55))
         self.paste(canvas, r, cx - r.width / 2, cy - r.height / 2, min(1, entrada + 0.55))
 
-    def objeto(self, canvas, actor, t_local, dur, inicio=0, escena_idx=0):
+    def objeto(self, canvas, actor, t_local, dur, inicio=0, escena_idx=0,
+               cajas_personaje=None):
         """Objeto (escudo/espada/estandarte): entrada sincronizada,
         primer plano lateral sin tapar caras, punch-zoom de enfasis y
         salida al final del bloque. Ninguna llamada LLAMA ignorada."""
@@ -257,7 +319,7 @@ class Render:
         entrada = self.spring((t_local - offset) / 0.6)
         punch = 1 + 0.09 * math.exp(-((t_local - offset - 0.8) ** 2) / 0.12)
         cfg = self.objeto_cfg.get(nombre, {})
-        alto = round(cfg.get("alto", 780) * (0.82 + 0.18 * entrada) * punch
+        alto = round(alto_objeto(nombre, cfg) * (0.82 + 0.18 * entrada) * punch
                      * (1 + 0.008 * math.sin(t_local * 2.0)))
         clave = ("objeto", nombre, round(alto / 8) * 8)
         if clave not in self.resize_cache:
@@ -269,6 +331,14 @@ class Render:
         if estado:
             cx += max(-120, min(120, estado["x"] - actor["pos"]["x"]))
         cy = cfg.get("cy", 1040) + round(9 * math.sin(t_local * 1.7))
+        caja_obj = {"x": cx - r.width // 2, "y": cy - r.height // 2,
+                    "ancho": r.width, "alto": r.height}
+        caja_obj, recolocado, invade = recolocar_objeto_fuera_rostro(
+            caja_obj, cajas_personaje or [])
+        if recolocado or invade:
+            self.objeto_rostro[nombre] = {"recolocado": recolocado,
+                                          "invade_rostro": invade}
+            cx = caja_obj["x"] + r.width // 2
         opacity = min(1.0, entrada + 0.4)
         if t_local > dur - 0.7:  # salida suave
             opacity *= max(0.0, (dur - t_local) / 0.7)
@@ -312,12 +382,12 @@ class Render:
             f = self.cover(self.img(fondo_ruta),
                            zoom=fondo_esc.get("zoom", 1.02) + 0.07 * p,
                            shift=fondo_esc.get("shift", 0) + round(26 * math.sin(p * math.pi)))
-            # fondo VIVIDO base Urraca: saturado, luz calida, contraste alto
-            f = f.filter(ImageFilter.GaussianBlur(2))
-            f = ImageEnhance.Brightness(f).enhance(0.88)
-            f = ImageEnhance.Contrast(f).enhance(1.16)
-            f = ImageEnhance.Color(f).enhance(1.42)
-            self.fondo_cache[clave_f] = ImageEnhance.Sharpness(f).enhance(1.25)
+            # fondo VIVIDO base Urraca: textura y detalle conservados,
+            # sin blur, sin oscurecer, saturado, luz calida
+            f = ImageEnhance.Brightness(f).enhance(1.0)
+            f = ImageEnhance.Contrast(f).enhance(1.12)
+            f = ImageEnhance.Color(f).enhance(1.35)
+            self.fondo_cache[clave_f] = ImageEnhance.Sharpness(f).enhance(1.15)
             hsv = self.fondo_cache[clave_f].convert("HSV")
             px = list(hsv.resize((54, 96)).getdata())
             self.fondo_stats[idx] = {
@@ -330,21 +400,26 @@ class Render:
             ImageDraw.Draw(vig).ellipse((-320, -420, W + 320, H + 420), fill=255)
             self.fondo_cache["vineta"] = Image.eval(vig.filter(ImageFilter.GaussianBlur(180)),
                                                     lambda v: 255 - v)
-        canvas.paste(Image.new("RGBA", (W, H), (0, 0, 0, 150)), (0, 0), self.fondo_cache["vineta"])
+        canvas.paste(Image.new("RGBA", (W, H), (0, 0, 0, 45)), (0, 0), self.fondo_cache["vineta"])
         for actor in e["actores"]:
             # lugar/objeto solo actuan en escenas donde fueron llamados
             # (keyframes en la escena); no persisten como pegatina
             if actor["tipo"] == "lugar" and actor.get("llamado_en_escena"):
-                self.gloria(canvas, actor, t_local, e["inicio"])
+                self.gloria(canvas, actor, t_local, e["inicio"], idx)
                 self.gloria_ocupacion[idx] = {
-                    "lugar": actor["nombre"], "ancho_px": 940,
-                    "ocupacion_ancho_pct": round(940 / W * 100, 1)}
+                    "lugar": actor["nombre"], "ancho_px": GLORIA_ANCHO,
+                    "ocupacion_ancho_pct": round(GLORIA_ANCHO / W * 100, 1),
+                    "minimo_76pct_px": GLORIA_MIN_PX}
+        cajas_personaje = []
         for actor in e["actores"]:
             if actor["tipo"] == "personaje":
-                self.personaje(canvas, actor, t_local, dur, e["inicio"], idx)
+                dibujado = self.personaje(canvas, actor, t_local, dur, e["inicio"], idx)
+                if dibujado and dibujado["caja"]["ancho"] > 1:
+                    cajas_personaje.append(dibujado["caja"])
         for actor in e["actores"]:
             if actor["tipo"] == "objeto" and actor.get("llamado_en_escena"):
-                self.objeto(canvas, actor, t_local, dur, e["inicio"], idx)
+                self.objeto(canvas, actor, t_local, dur, e["inicio"], idx,
+                            cajas_personaje)
         tit = next((a["titulo"] for a in e["actores"] if a["tipo"] == "titulo"), None)
         if tit:
             self.titulo(canvas, tit, t_local)
@@ -354,7 +429,7 @@ class Render:
 def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
                duracion: float) -> dict:
     inventory = json.loads((base / "inventory.json").read_text(encoding="utf-8"))
-    errores = gate_inventario(inventory)
+    errores = gate_inventario(inventory, base)
     if errores:
         return {"ok": False, "errores": errores}
     guion = (base / "guion.guion").read_text(encoding="utf-8")
@@ -372,8 +447,10 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
         if actores:
             notas.append(qa_visual.evaluar_escena(actores))
     puerta = urraca.puerta_qa([n["nota"] for n in notas])
-    if puerta["veredicto"] == "BLOQUEADO":
-        return {"ok": False, "errores": [f"puerta QA90 bloqueado: {puerta}"],
+    if puerta["veredicto"] != "ORO":
+        return {"ok": False,
+                "errores": [f"puerta QA90 no es ORO ({puerta['veredicto']}): "
+                            "promedio >=90 y ninguna escena <85 o no hay mp4"],
                 "qa": notas, "puerta_qa": puerta}
     # hook frame 0 + todo impecable y todo recortado
     e0 = timeline["escenas"][0]
@@ -419,14 +496,15 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
         nota_geometrica=[n["nota"] for n in notas])
     (base / "qa-postrender.json").write_text(
         json.dumps(qa_post, indent=2, ensure_ascii=False), encoding="utf-8")
-    return {"ok": qa_post["veredicto"] != "BLOQUEADO", "salida": str(salida),
+    return {"ok": qa_post["veredicto"] == "ORO", "salida": str(salida),
             "bytes": salida.stat().st_size, "frames": total,
             "qa_notas": [n["nota"] for n in notas], "puerta_qa": puerta,
             "hook_frame0": hook, "sincronizacion_fuente": sincronizacion["fuente"],
             "sincronizacion_estimada": sincronizacion["estimado"],
             "qa_postrender": qa_post,
             "fondo_vivido_por_escena": r.fondo_stats,
-            "gloria_ocupacion_por_escena": r.gloria_ocupacion}
+            "gloria_ocupacion_por_escena": r.gloria_ocupacion,
+            "objeto_rostro": r.objeto_rostro}
 
 
 def main() -> int:

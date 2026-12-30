@@ -48,6 +48,7 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
     base = pathlib.Path(base)
     entradas = {(a["escena"], a["entidad"]): a for a in sincronizacion.get("apariciones", [])}
     escenas_qa, bloqueos = [], []
+    primera_vista = set()
     with tempfile.TemporaryDirectory(dir=pathlib.Path.home() / "workspace/tmp-render") as td:
         td = pathlib.Path(td)
         hashes = []
@@ -84,6 +85,37 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
                     if desface > 0.35:
                         avisos.append(f"desface {actor['nombre']} {desface:.2f}s")
                         nota -= 8
+                    # aparicion REAL en el mp4: diff de zona entre
+                    # justo antes y justo despues de la entrada
+                    # sincronizada, no solo comparar registros.
+                    # Excepcion declarada: protagonista hook escena 0
+                    # presente desde t=0 base Urraca.
+                    clave_vista = actor["nombre"]
+                    if clave_vista not in primera_vista:
+                        primera_vista.add(clave_vista)
+                        entrada = ap["entrada_visual"]
+                        if entrada > 0.4 and not (idx == 0 and actor["tipo"] == "personaje"):
+                            antes = _frame(mp4, entrada - 0.3, td / f"ap{idx}a.jpg")
+                            despues = _frame(mp4, entrada + 0.45, td / f"ap{idx}b.jpg")
+                            caja = actor["pos"]
+                            zona_a = antes.crop((max(0,int(caja["x"])), max(0,int(caja["y"])),
+                                                 min(1080,int(caja["x"]+caja["ancho"])),
+                                                 min(1920,int(caja["y"]+caja["alto"]))))
+                            zona_b = despues.crop((max(0,int(caja["x"])), max(0,int(caja["y"])),
+                                                   min(1080,int(caja["x"]+caja["ancho"])),
+                                                   min(1920,int(caja["y"]+caja["alto"]))))
+                            diff_ap = _diff(zona_a, zona_b) if zona_a.width and zona_a.height else 0
+                            avisos.append(f"aparicion_real {actor['nombre']} "
+                                          f"diff_zona={diff_ap:.2f} en {entrada:.2f}s")
+                            if diff_ap < 1.2:
+                                errores.append(
+                                    f"{actor['nombre']} no aparece de forma "
+                                    f"medible en frame al entrar {entrada:.2f}s "
+                                    f"(diff zona {diff_ap:.2f})")
+                                nota -= 20
+                                bloqueos.append(
+                                    f"escena {idx}: {actor['nombre']} sin "
+                                    "aparicion real en mp4")
             # jerarquia: protagonista zona central con senal dominante
             personajes = [a for a in e["actores"] if a["tipo"] == "personaje"]
             if personajes:
@@ -122,8 +154,13 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
                 errores.append(f"fondo azul digital extremo ratio={senales['azul_digital_ratio']}")
                 bloqueos.append(f"escena {idx}: fondo azul digital extremo")
                 nota -= 20
-            if sat < 0.18:
-                avisos.append(f"fondo lavado: saturacion {sat}")
+            if sat < 0.15:
+                errores.append(f"fondo lavado: saturacion {sat} < 0.15, "
+                               "puerta fondo vivido bloquea")
+                bloqueos.append(f"escena {idx}: fondo lavado saturacion {sat}")
+                nota -= 20
+            elif sat < 0.22:
+                avisos.append(f"fondo poco vivido: saturacion {sat}")
                 nota -= 6
             lugares = [a["nombre"] for a in e["actores"]
                        if a["tipo"] == "lugar" and a.get("llamado_en_escena")]
@@ -131,11 +168,12 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
                                "errores": errores, "avisos": avisos,
                                "movimiento_diff": round(mov, 2),
                                "saturacion_media": sat, "brillo_medio": bri,
-                               "gloria_ocupacion_ancho_pct": 87.0 if lugares else None,
+                               "gloria_ancho_px": 940 if lugares else None,
+                               "gloria_ocupacion_ancho_pct": round(940/1080*100,1) if lugares else None,
                                "gloria_lugares": lugares,
                                "senales_oleo": senales})
     # puerta oleo estricto sobre inventario + senales visuales por frame
-    oleo_errores = oleo_estricto.validar_inventario(inventory)
+    oleo_errores = oleo_estricto.validar_inventario(inventory, base=base, exigir_contrato=True)
     bloqueos += [f"oleo estricto: {e}" for e in oleo_errores]
     # recorte limpio inventario
     recortes = {}

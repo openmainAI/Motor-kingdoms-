@@ -76,8 +76,14 @@ def validar_recurso(nombre: str, recurso: dict) -> list[str]:
     return errores
 
 
-def validar_inventario(inventory: dict) -> list[str]:
-    """Errores oleo estricto de recursos, variantes y fondos por escena."""
+def validar_inventario(inventory: dict, base=None,
+                       exigir_contrato: bool = False) -> list[str]:
+    """Errores oleo estricto de recursos, variantes y fondos por escena.
+
+    Con exigir_contrato=True aplica gate_oleo_estricto completo
+    (visual_contract + SHA + fondo HD que bloquea)."""
+    if exigir_contrato:
+        return gate_oleo_estricto(inventory, base)
     errores = []
     for clave, res in inventory.get("resources", {}).items():
         nombre = res.get("nombre", clave)
@@ -122,3 +128,131 @@ def senales_visuales(im) -> dict:
             "colores_unicos_muestra": colores,
             "azul_digital_extremo": azul > 0.35,
             "planos_vector_sospecha": colores < 900}
+
+
+# --- Contrato visual por recurso (auditoria GPT 30 dic 2026) ---
+# Procedencia verificable + revision visual Muse vinculada al SHA exacto.
+# Un qa_visual alto no demuestra oleo; el contrato si exige tecnica,
+# derechos, flags en False explicito, nota de estilo >=9 y hash aprobado.
+import hashlib
+import pathlib
+
+SOURCE_KINDS = {"museum_oil", "google_flow_oil", "hf_oil",
+                "historical_painting", "period_representation"}
+GENERATED_KINDS = {"google_flow_oil", "hf_oil"}
+FONDO_LADO_MIN = 1920
+
+
+def sha256_file(path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _contrato_errores(nombre, contrato, asset, base):
+    errores = []
+    if not isinstance(contrato, dict):
+        return [f"{nombre}: falta visual_contract (oleo estricto exige "
+                "procedencia verificable y revision Muse por SHA)"]
+    if contrato.get("render_style") != "historical_oil":
+        errores.append(f"{nombre}: render_style no es historical_oil")
+    for flag in ("vector_art", "modern_photo", "digital_flat", "cgi_3d"):
+        if contrato.get(flag) is not False:
+            errores.append(f"{nombre}: {flag} no esta explicitamente en False")
+    kind = contrato.get("source_kind")
+    if kind not in SOURCE_KINDS:
+        errores.append(f"{nombre}: source_kind '{kind}' no autorizado "
+                       f"para oleo {sorted(SOURCE_KINDS)}")
+    elif kind in GENERATED_KINDS:
+        for campo in ("provider", "prompt_sha256", "generation_declared"):
+            if not contrato.get(campo):
+                errores.append(f"{nombre}: generado sin {campo} declarado")
+        esperado = "Google Flow" if kind == "google_flow_oil" else "Hugging Face"
+        if contrato.get("provider") != esperado:
+            errores.append(f"{nombre}: provider debe ser {esperado} para {kind}")
+    else:
+        for campo in ("medium", "source_url", "rights_status"):
+            if not contrato.get(campo):
+                errores.append(f"{nombre}: falta procedencia {campo}")
+        if contrato.get("rights_status") != "verified":
+            errores.append(f"{nombre}: derechos/licencia sin verificar")
+        medium = _norm(contrato.get("medium"))
+        if not any(k in medium for k in ("oleo", "oil", "temple", "tempera",
+                                          "fresco", "tabla", "panel", "miniatura",
+                                          "manuscrito", "mural", "temple")):
+            errores.append(f"{nombre}: tecnica '{contrato.get('medium')}' "
+                           "no acreditada como oleo/pintura historica")
+    score = contrato.get("style_score")
+    if not isinstance(score, (int, float)) or not 9.0 <= score <= 10:
+        errores.append(f"{nombre}: style_score {score} inferior a 9/10 "
+                       "(revision de tecnica oleo, no nota tecnica)")
+    if contrato.get("reviewer") != "Muse":
+        errores.append(f"{nombre}: falta aprobacion visual de Muse")
+    if not asset:
+        errores.append(f"{nombre}: falta archivo asset")
+        return errores
+    if base is not None:
+        root = pathlib.Path(base).resolve()
+        path = (root / asset).resolve()
+        if not path.is_relative_to(root):
+            errores.append(f"{nombre}: ruta fuera de la produccion")
+        elif not path.is_file():
+            errores.append(f"{nombre}: asset no existe {asset}")
+        elif contrato.get("reviewed_asset_sha256") != sha256_file(path):
+            errores.append(f"{nombre}: SHA distinto del archivo aprobado "
+                           "por Muse (cambio un byte, se re-revisa)")
+    elif not contrato.get("reviewed_asset_sha256"):
+        errores.append(f"{nombre}: falta reviewed_asset_sha256")
+    return errores
+
+
+def gate_oleo_estricto(inventory: dict, base=None) -> list[str]:
+    """Puerta dura con contrato: recursos, variantes y fondos.
+
+    Fondos: contrato oleo + resolucion lado mayor >=1920 que BLOQUEA
+    si baja (antes fondo_ok solo avisaba suave)."""
+    errores = []
+    resources = inventory.get("resources")
+    if not isinstance(resources, dict) or not resources:
+        return ["inventario vacio o invalido para puerta oleo"]
+    for clave, res in resources.items():
+        nombre = res.get("nombre", clave)
+        errores += validar_recurso(nombre, res)
+        errores += _contrato_errores(nombre, res.get("visual_contract"),
+                                      res.get("asset"), base)
+        contratos_var = res.get("variantes_visual_contract") or {}
+        for esc, ruta_var in (res.get("variantes_por_escena") or {}).items():
+            if ruta_var == res.get("asset"):
+                continue  # mismo archivo, mismo contrato aprobado
+            contrato = contratos_var.get(ruta_var) or contratos_var.get(str(esc))
+            errores += _contrato_errores(
+                f"{nombre} variante escena {esc}", contrato, ruta_var, base)
+    for esc, fondo in (inventory.get("fondos_por_escena") or {}).items():
+        if not isinstance(fondo, dict):
+            errores.append(f"fondo escena {esc}: sin contrato oleo")
+            continue
+        errores += validar_recurso(
+            f"fondo escena {esc}",
+            {"estilo": fondo.get("estilo") or fondo.get("origen"),
+             "asset": fondo.get("path", "")})
+        errores += _contrato_errores(f"fondo escena {esc}",
+                                      fondo.get("visual_contract"),
+                                      fondo.get("path"), base)
+        if base is not None and fondo.get("path"):
+            path = pathlib.Path(base) / fondo["path"]
+            if path.is_file():
+                try:
+                    from PIL import Image
+                    with Image.open(path) as im:
+                        lado = max(im.size)
+                    if lado < FONDO_LADO_MIN:
+                        errores.append(
+                            f"fondo escena {esc}: resolucion lado mayor "
+                            f"{lado}px < {FONDO_LADO_MIN}px, BLOQUEA "
+                            "(fondo placa HD vivido, no suave)")
+                except Exception as error:
+                    errores.append(f"fondo escena {esc}: no se pudo medir "
+                                   f"resolucion: {error}")
+    return errores

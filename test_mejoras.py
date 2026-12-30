@@ -76,7 +76,17 @@ class TimestampsTests(unittest.TestCase):
 
 class RenderGateTests(unittest.TestCase):
     def test_gate_flow_sin_qa_bloquea(self):
-        inv = {"resources": {"juana": {"origen": "flow_declarado", "qa_visual": 7}}}
+        inv = {"resources": {"juana": {
+            "nombre": "Juana", "asset": "juana.png",
+            "origen": "flow_declarado", "qa_visual": 7,
+            "visual_contract": {
+                "render_style": "historical_oil",
+                "source_kind": "google_flow_oil", "provider": "Google Flow",
+                "prompt_sha256": "d" * 64, "generation_declared": True,
+                "vector_art": False, "modern_photo": False,
+                "digital_flat": False, "cgi_3d": False,
+                "style_score": 9.2, "reviewer": "Muse",
+                "reviewed_asset_sha256": "e" * 64}}}}
         self.assertTrue(render.gate_inventario(inv))
         inv["resources"]["juana"]["qa_visual"] = 9
         self.assertEqual(render.gate_inventario(inv), [])

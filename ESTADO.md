@@ -14,7 +14,9 @@ visto de Alejandro no se publica.
 - `oleo_estricto.py`: puerta dura de estilo. Todo elemento en pantalla
   oleo_museo/pintura_historica/representacion_epoca/flow_declarado/
   hf_declarado; vector, foto moderna, fondo azul digital o sin estilo
-  bloquea con culpable. Ver MEJORAS-OLEO-ESTRICTO.md.
+  bloquea con culpable. visual_contract por recurso/variante/fondo:
+  medium oleo, source_url, rights verified, flags False, style>=9,
+  reviewer Muse, SHA aprobado; fondo <1920px bloquea.
 - `sincronizador.py`: registro por aparicion contra la voz Whisper,
   nombres completos multipalabra, alias y acentos, repeticiones en
   orden con inicio/fin, alias ambiguos e invalidos rechazados. Sin
@@ -41,7 +43,13 @@ visto de Alejandro no se publica.
 - Boabdil v05 premium: variantes y gloria grande, pero escudo vector,
   foto espada y fondo azul: bloqueada por puerta oleo estricto.
 - Boabdil v06 oleo estricto: escudo/espada/fondo exilio en oleo
-  Pradilla, cierre retrato digno, pasa la puerta nueva.
+  Pradilla, cierre retrato digno. Migrado a visual_contract: la
+  puerta lo bloquea por fondo escena 2 Ciaglinski sin medium
+  verificado en fuente (hueco declarado).
+- Boabdil v07: fondo escena 2 Pradilla verificado, visual_contract
+  completo, fondo vivido sin blur/oscurecer, protagonista y gloria
+  sincronizados, objeto fuera de rostro, QA aparicion real y ok
+  solo si ORO. Ver MEJORAS-AUDITORIA-GPT.md y REFERENCIAS-KINGDOMS.md.
 - Juana v04: bloqueada inventario 1/5 exacto, huecos Flow/HF pendientes.
 - Banco: indice en banco/indice.json (solo indice en repo, assets en VM).
 
