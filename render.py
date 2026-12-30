@@ -22,6 +22,7 @@ import timestamps_palabra
 import sincronizador
 import director_visual
 import qa_postrender
+import qa_tecnico
 import oleo_estricto
 import repeticion
 
@@ -700,12 +701,17 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
         nota_geometrica=[n["nota"] for n in notas], trazabilidad=r.trace)
     (base / "qa-postrender.json").write_text(
         json.dumps(qa_post, indent=2, ensure_ascii=False), encoding="utf-8")
-    return {"ok": qa_post["veredicto"] == "ORO", "salida": str(salida),
+    # Segunda puerta: QA tecnico sobre el MP4 codificado, sin duplicar QA visual.
+    limites_escena = [float(e["fin"]) for e in timeline["escenas"][:-1]]
+    informe_tecnico = qa_tecnico.evaluar_mp4(salida, scene_boundaries=limites_escena)
+    (base / "qa-tecnico.json").write_text(
+        json.dumps(informe_tecnico, indent=2, ensure_ascii=False), encoding="utf-8")
+    return {"ok": qa_post["veredicto"] == "ORO" and informe_tecnico["ok"], "salida": str(salida),
             "bytes": salida.stat().st_size, "frames": total,
             "qa_notas": [n["nota"] for n in notas], "puerta_qa": puerta,
             "hook_frame0": hook, "sincronizacion_fuente": sincronizacion["fuente"],
             "sincronizacion_estimada": sincronizacion["estimado"],
-            "qa_postrender": qa_post,
+            "qa_postrender": qa_post, "qa_tecnico": informe_tecnico,
             "fondo_vivido_por_escena": r.fondo_stats,
             "gloria_ocupacion_por_escena": r.gloria_ocupacion,
             "objeto_rostro": r.objeto_rostro}
