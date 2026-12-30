@@ -35,6 +35,14 @@ visto de Alejandro no se publica.
   intersecta ojos/nariz/boca en cualquier instante) y gloria medida
   sobre pixeles alfa px/% por escena, nunca declarada.
 
+## QA tecnico independiente — Mejora 1
+- qa_tecnico.py analiza el MP4 decodificado después de renderizar; no normaliza ni modifica el archivo.
+- Bloquea negros/blancos casi totales >0.30 s, congelación >1.50 s, saltos transitorios A-B-A y saltos de composición de un frame fuera de cortes declarados.
+- Loudness EBU R128 admitido: -19 a -14 LUFS; true peak máximo: -1.0 dBTP.
+- Registra duración, resolución, FPS, códec, audio, eventos y medidas en qa-tecnico.json.
+- render.py solo devuelve ok=true si qa_postrender es ORO y qa_tecnico pasa.
+- Estado: subida a motor-v6 NO equivale aprobación; mejora 1 pendiente revisión técnica, veto OpenCode y aprobación de Alejandro.
+
 ## Como correr
     .venv-kingdoms-assets/bin/python -m unittest discover -p 'test_*.py'
     .venv-kingdoms-assets/bin/python render.py producciones/<prod> \
