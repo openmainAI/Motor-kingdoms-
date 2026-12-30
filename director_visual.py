@@ -191,3 +191,41 @@ def recursos_para_beat(sem: dict, inventory: dict) -> list:
                 "regla": "primero pintura/oleo/representacion historica; "
                          "sin exacto o calidad insuficiente, Flow declarado con QA"})
     return salida
+
+# Contrato Muse-modelo API-motor (diseno, SIN conexion ni gasto):
+# Muse director creativo; modelo API cerebro auxiliar de interpretacion;
+# motor ejecuta; QA independiente rechaza. Modelo no inventa historia
+# ni ordena renders. Motor solo ejecuta decisiones aprobadas por Muse.
+CONTRATO_MODELO_API = {
+ "entrada": {"guion": "texto VOZ/LLAMA", "contexto_historico": "hechos verificados",
+             "inventario": "recursos oleo disponibles", "reglas": "ESPECIFICACION-VISUAL"},
+ "salida": {"acontecimientos": [{"que_sucede": "str", "quien": ["str"],
+             "donde": "str", "relaciones": ["str"],
+             "elementos_visuales": ["str"], "encuadre_sugerido": "str"}],
+            "elementos_faltantes": ["str"], "dudas": ["str"]},
+ "validacion": "esquema + entidades nombradas en guion + sin hechos nuevos",
+ "decision_muse": ["acepta", "corrige", "rechaza"],
+ "motor": "solo decisiones aprobadas por Muse",
+ "prohibido_modelo": ["inventar historia", "ordenar renders",
+                      "publicar", "gastar", "sustituir oleo por generico"],
+}
+
+def validar_desglose_modelo(desglose: dict, guion: str) -> dict:
+    """Valida salida de un modelo auxiliar antes de que Muse decida.
+    Rechaza hechos/entidades no presentes en el guion y ordenes."""
+    errores = []
+    if not isinstance(desglose, dict) or "acontecimientos" not in desglose:
+        return {"ok": False, "errores": ["sin acontecimientos"],
+                "decision_muse": "rechaza"}
+    voz = tp.norm(guion)
+    for a in desglose.get("acontecimientos", []):
+        for campo in ("que_sucede", "quien", "donde", "elementos_visuales"):
+            if campo not in a:
+                errores.append(f"acontecimiento sin {campo}")
+        for quien in a.get("quien", []):
+            if tp.norm(quien) not in voz:
+                errores.append(f"personaje inventado no narrado: {quien}")
+        if a.get("orden_render") or a.get("publicar"):
+            errores.append("modelo no ordena renders ni publica")
+    return {"ok": not errores, "errores": errores,
+            "decision_muse": "acepta_o_corrige" if not errores else "rechaza"}

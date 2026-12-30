@@ -82,3 +82,16 @@ class TestSemantico(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestContratoModelo(unittest.TestCase):
+    def test_desglose_valido(self):
+        dsg = {"acontecimientos": [{"que_sucede": "entrega", "quien": ["Boabdil"],
+               "donde": "Alhambra", "elementos_visuales": ["llaves"]}],
+               "elementos_faltantes": ["llaves"]}
+        self.assertTrue(d.validar_desglose_modelo(
+            dsg, "Boabdil entrega las llaves")["ok"])
+    def test_rechaza_inventado_y_orden(self):
+        dsg = {"acontecimientos": [{"que_sucede": "x", "quien": ["Napoleon"],
+               "donde": "y", "elementos_visuales": [], "orden_render": True}]}
+        r = d.validar_desglose_modelo(dsg, "Boabdil entrega las llaves")
+        self.assertFalse(r["ok"]); self.assertEqual(r["decision_muse"], "rechaza")
