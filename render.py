@@ -23,6 +23,7 @@ import sincronizador
 import director_visual
 import qa_postrender
 import oleo_estricto
+import repeticion
 
 W, H, FPS = 1080, 1920, 30
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
@@ -37,8 +38,9 @@ def gate_inventario(inventory: dict, base=None) -> list[str]:
     """Puerta oleo estricto con visual_contract: bloquea mp4 antes de
     ffmpeg si algun elemento no es oleo/epoca/Flow declarado con
     procedencia, style_score>=9, revision Muse y SHA aprobado."""
-    return oleo_estricto.validar_inventario(
+    return (oleo_estricto.validar_inventario(
         inventory, base=base, exigir_contrato=True)
+        + [f"repeticion: {e}" for e in repeticion.errores_repeticion(inventory)])
 
 
 def variante_para_escena(recurso: dict, escena_idx: int) -> str:
@@ -48,10 +50,14 @@ def variante_para_escena(recurso: dict, escena_idx: int) -> str:
     return variantes.get(str(escena_idx), recurso["asset"])
 
 
-def caja_rostro(caja: dict) -> dict:
-    """Aproximacion facial: tercio superior, 60% central del ancho."""
-    return {"x": caja["x"] + caja["ancho"] * 0.2, "y": caja["y"],
-            "ancho": caja["ancho"] * 0.6, "alto": caja["alto"] * 0.35}
+def caja_rostro(caja: dict, clase: str | None = None) -> dict:
+    """Zona facial inteligente por clase (parche guardian GPT):
+    busto o sin clase: franja 40% alto, 55% ancho centrado;
+    cuerpo_completo: cabeza 12% borde superior; medio_cuerpo 25%."""
+    clase = clase or caja.get("clase") or "busto"
+    frac = {"cuerpo_completo": 0.12, "medio_cuerpo": 0.25}.get(clase, 0.40)
+    return {"x": caja["x"] + caja["ancho"] * 0.225, "y": caja["y"],
+            "ancho": caja["ancho"] * 0.55, "alto": caja["alto"] * frac}
 
 
 def _intersecta(a: dict, b: dict) -> bool:
@@ -201,6 +207,17 @@ class Render:
         return Image.merge("RGBA", (*rgb.split(), a))
 
     @staticmethod
+    def grado_piedra(im):
+        """Gloria ciudad/fortaleza como castillos Urraca: piedra definida,
+        torres legibles, baja saturacion naranja, recupera detalle."""
+        a = im.getchannel("A"); rgb = im.convert("RGB")
+        rgb = ImageEnhance.Color(rgb).enhance(0.68)
+        rgb = ImageEnhance.Contrast(rgb).enhance(1.14)
+        rgb = ImageEnhance.Sharpness(rgb).enhance(1.9)
+        rgb = ImageEnhance.Brightness(rgb).enhance(1.04)
+        return Image.merge("RGBA", (*rgb.split(), a))
+
+    @staticmethod
     def spring(p):
         p = min(1.0, max(0.0, p))
         return 1 - math.exp(-6 * p) * math.cos(9 * p)
@@ -251,9 +268,10 @@ class Render:
         if t_local < offset:
             return {"nombre": nombre, "caja": {"x": 0, "y": 0, "ancho": 1, "alto": 1}}
         entrada = self.spring((t_local - offset) / 0.65)
-        punch = 1 + 0.035 * math.exp(-((t_local - dur * 0.55) ** 2) / 0.08)
-        alto = round(alto_base * (0.86 + 0.14 * entrada) * punch
-                     * (1 + 0.006 * math.sin(t_local * 2.2)))  # bob: nada quieto
+        punch = 1 + 0.05 * math.exp(-((t_local - offset - 0.35) ** 2) / 0.06)
+        rehook = 1 + 0.028 * math.exp(-(((inicio + t_local) % 6.0) - 0.4) ** 2 / 0.10)
+        alto = round(alto_base * (0.84 + 0.16 * entrada) * punch * rehook
+                     * (1 + 0.011 * math.sin(t_local * 2.6)))  # bob: nada quieto >1.2s
         clave = (nombre, ruta_var, round(alto / 8) * 8)
         if clave not in self.resize_cache:
             self.resize_cache[clave] = im.resize(
@@ -267,6 +285,7 @@ class Render:
             cx += round((1 - entrada) * 200)
         if anim in ("desplaza", "crece"):
             cx -= round((1 - entrada) * 120)
+        cx += round(14 * math.sin(t_local * 1.35))  # deriva continua 2.5D
         opacity = actor.get("opacidad", 1.0)
         if actor.get("sale"):
             cx -= round(max(0, t_local - (dur - 1.4)) * 130)
@@ -287,8 +306,8 @@ class Render:
             self.cache[clave_s] = sombra
         self.paste(canvas, self.cache[clave_s], cx - r.width / 2 + 16, pies - r.height + 18, opacity)
         self.paste(canvas, r, cx - r.width / 2, pies - r.height, opacity)
-        return {"nombre": nombre, "caja": {"x": cx - r.width // 2, "y": pies - r.height,
-                                           "ancho": r.width, "alto": r.height}}
+        return {"nombre": nombre, "clase": clase, "caja": {"x": cx - r.width // 2, "y": pies - r.height,
+                                           "ancho": r.width, "alto": r.height, "clase": clase}}
 
     _gloria_bbox_cache = {}
 
@@ -321,10 +340,10 @@ class Render:
             ancho = round(im.width * alto / im.height)
             entrada_sync = self.entradas.get((escena_idx, actor["nombre"]))
             offset = max(0.0, (entrada_sync if entrada_sync is not None else inicio) - inicio)
-            entrada = self.spring((t_local - offset) / 0.7) if t_local >= offset else 0
+            entrada = self.spring((t_local - offset) / 0.55) if t_local >= offset else 0
             if entrada == 0:
                 return
-            escala = 0.9 + 0.1 * entrada + 0.03 * min(1.0, t_local / 4)
+            escala = 0.88 + 0.12 * entrada + 0.04 * math.exp(-((t_local-offset-0.4)**2)/0.08) + 0.02 * min(1.0, t_local / 4)
             clave_r = ("gloria_r", ruta, round(ancho * escala / 8) * 8)
             if clave_r not in self.cache:
                 self.cache[clave_r] = im.resize((round(ancho * escala), round(alto * escala)), Image.LANCZOS)
@@ -338,13 +357,13 @@ class Render:
                 self.cache[clave_s] = sombra
             if "gloria_resplandor" not in self.cache:
                 glow = Image.new("RGBA", (1080, 900), (0, 0, 0, 0))
-                ImageDraw.Draw(glow).ellipse((40, 60, 1040, 840), fill=(255, 170, 70, 90))
+                ImageDraw.Draw(glow).ellipse((40, 60, 1040, 840), fill=(255, 190, 120, 34))
                 self.cache["gloria_resplandor"] = glow.filter(ImageFilter.GaussianBlur(90))
             self.paste(canvas, self.cache["gloria_resplandor"], 0, cy - 450, min(1, entrada))
             self.paste(canvas, self.cache[clave_s], cx - r.width / 2 + 14, cy - r.height / 2 + 16, min(1, entrada + 0.55))
             self.paste(canvas, r, cx - r.width / 2, cy - r.height / 2, min(1, entrada + 0.55))
             return self._gloria_medida(actor["nombre"], r, cx, cy)
-        im = self.grado_calido(self.img(ruta))
+        im = self.grado_piedra(self.img(ruta))
         if not ruta.lower().endswith(".png"):
             im = im.convert("RGBA")
             mascara = Image.new("L", im.size, 0)
@@ -363,7 +382,7 @@ class Render:
         if t_local < offset:
             return
         entrada = self.spring((t_local - offset) / 0.7)
-        escala = 0.9 + 0.1 * entrada + 0.03 * min(1.0, t_local / 4)
+        escala = 0.88 + 0.12 * entrada + 0.04 * math.exp(-((t_local-offset-0.4)**2)/0.08) + 0.02 * min(1.0, t_local / 4)
         r = im.resize((round(ancho * escala), round(alto * escala)), Image.LANCZOS)
         cx = 540 + round(34 * math.sin(t_local * 0.9))
         cy = 735 + round(8 * math.sin(t_local * 1.6 + 1))
@@ -454,8 +473,11 @@ class Render:
             self.cache[clave_s] = sombra
         self.paste(canvas, self.cache[clave_s], cx - r.width / 2 + 15, cy - r.height / 2 + 18, opacity)
         self.paste(canvas, r, cx - r.width / 2, cy - r.height / 2, opacity)
-        return {"nombre": nombre, "caja": {"x": cx - r.width // 2, "y": cy - r.height // 2,
-                                           "ancho": r.width, "alto": r.height}}
+        fase = ("entrada" if t_local - offset < 0.65 else
+                "salida" if t_local > dur - 0.7 else "permanencia")
+        return {"nombre": nombre, "fase": fase,
+                "caja": {"x": cx - r.width // 2, "y": cy - r.height // 2,
+                         "ancho": r.width, "alto": r.height}}
 
     def titulo(self, canvas, texto, t_local):
         size = 74 if len(texto) <= 14 else 58

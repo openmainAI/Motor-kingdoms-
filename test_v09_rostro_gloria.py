@@ -43,7 +43,7 @@ class RostroTemporalTests(unittest.TestCase):
     def test_recolocar_baja_objeto_bajo_rostro(self):
         # caso v08 escudo: lateral no cabe, bajar bajo rostro si
         personaje = {"x": 180, "y": 640, "ancho": 720, "alto": 1344}
-        objeto = {"x": 742, "y": 890, "ancho": 273, "alto": 540}
+        objeto = {"x": 700, "y": 890, "ancho": 273, "alto": 540}
         self.assertTrue(render._intersecta(objeto, render.caja_rostro(personaje)))
         caja, recolocado, invade = render.recolocar_objeto_fuera_rostro(
             objeto, [personaje])

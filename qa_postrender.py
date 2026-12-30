@@ -43,12 +43,13 @@ def _varianza_zona(im, caja):
     return ImageStat.Stat(zona.convert("L")).stddev[0] if zona.width and zona.height else 0
 
 
-def caja_rostro(caja: dict) -> dict:
-    """Caja facial ojos/nariz/boca: tercio superior, 60% central.
-    Misma definicion que render.caja_rostro (duplicada para evitar
-    import circular render <-> qa_postrender)."""
-    return {"x": caja["x"] + caja["ancho"] * 0.2, "y": caja["y"],
-            "ancho": caja["ancho"] * 0.6, "alto": caja["alto"] * 0.35}
+def caja_rostro(caja: dict, clase: str | None = None) -> dict:
+    """Zona facial por clase, misma que render: busto/sin clase
+    40% alto 55% ancho; cuerpo_completo cabeza 12%; medio 25%."""
+    clase = clase or caja.get("clase") or "busto"
+    frac = {"cuerpo_completo": 0.12, "medio_cuerpo": 0.25}.get(clase, 0.40)
+    return {"x": caja["x"] + caja["ancho"] * 0.225, "y": caja["y"],
+            "ancho": caja["ancho"] * 0.55, "alto": caja["alto"] * frac}
 
 
 def _intersecta(a: dict, b: dict) -> bool:
@@ -69,7 +70,7 @@ def inspeccion_temporal_rostro(trazabilidad: list) -> dict:
                     invasiones.append({
                         "t": fr.get("t"), "escena": fr.get("escena"),
                         "objeto": obj["nombre"], "personaje": per["nombre"],
-                        "caja_objeto": obj["caja"], "caja_rostro": rostro})
+                        "caja_objeto": obj["caja"], "caja_rostro": rostro, "fase": obj.get("fase")})
     return {"ok": not invasiones,
             "frames_inspeccionados": len(trazabilidad or []),
             "invasiones": invasiones,

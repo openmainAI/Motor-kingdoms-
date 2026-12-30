@@ -35,3 +35,14 @@ decorativo ni territorio inventado.
 - Ningún plano se resuelve solo con personaje grande y fondo bonito:
   composición, profundidad, intención, detalle y evolución por escena
   (qa_postrender.escena_con_intencion).
+
+## Regla obligatoria adquisicion/generacion (Alejandro 30 dic 2026, 4:00 pm)
+No es sugerencia ni criterio del agente. Buscar primero pintura, oleo,
+ilustracion historica o representacion artistica de cualquier epoca
+correcta de personaje, objeto, ciudad o acontecimiento. Si es valida,
+se usa como referencia y recorte. Si no existe, no se encuentra o la
+calidad es insuficiente, reconstruccion Google Flow: oleo historico
+cinematografico, textura pictorica autentica, iluminacion natural,
+colorimetria equilibrada, arquitectura y vestuario coherentes,
+composicion monumental documental. Flow pasa QA antes de entrar.
+Nunca sustituir en silencio por generica, foto moderna o render digital.
