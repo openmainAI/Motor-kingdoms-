@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""QA visual automático Kingdoms, puerta dura.
+
+Mide: protagonista 65-75% del alto, encimes entre cajas, borde blanco/halo
+en recortes PNG (alpha), título sin tapar caras (caja superior vs caja
+personaje). Nota 0-100: bajo 85 bloquea, 90+ oro.
+"""
+from __future__ import annotations
+import pathlib
+from PIL import Image
+
+ALTO_LIENZO = 1920
+ANCHO_LIENZO = 1080
+
+
+def halo_blanco(png: str | pathlib.Path) -> dict:
+    """Fracción de píxeles de borde alpha parcial casi blancos = halo."""
+    im = Image.open(png).convert("RGBA")
+    px = im.load()
+    borde = blancos = 0
+    paso = max(1, min(im.width, im.height) // 400)
+    for y in range(0, im.height, paso):
+        for x in range(0, im.width, paso):
+            r, g, b, a = px[x, y]
+            if 10 < a < 245:  # borde semitransparente
+                borde += 1
+                if r > 235 and g > 235 and b > 235:
+                    blancos += 1
+    ratio = blancos / borde if borde else 0.0
+    return {"pixeles_borde": borde, "borde_blanco": blancos, "ratio_halo": round(ratio, 4)}
+
+
+def encime(a: dict, b: dict) -> float:
+    """Fracción de solape sobre la caja menor."""
+    x = max(0, min(a["x"] + a["ancho"], b["x"] + b["ancho"]) - max(a["x"], b["x"]))
+    y = max(0, min(a["y"] + a["alto"], b["y"] + b["alto"]) - max(a["y"], b["y"]))
+    menor = min(a["ancho"] * a["alto"], b["ancho"] * b["alto"]) or 1
+    return round(x * y / menor, 4)
+
+
+def evaluar_escena(actores: list[dict], titulo_caja: dict | None = None) -> dict:
+    """actores: [{nombre, caja{x,y,ancho,alto}, recorte_png?}]. Primero = protagonista."""
+    errores, avisos, nota = [], [], 100
+    if not actores:
+        return {"nota": 0, "veredicto": "BLOQUEADO", "errores": ["sin actores"], "avisos": []}
+    prota = actores[0]
+    pct = prota["caja"]["alto"] / ALTO_LIENZO
+    if not 0.60 <= pct <= 0.80:
+        errores.append(f"protagonista {pct:.0%} del alto, fuera de 65-75% (tolerancia 60-80)")
+        nota -= 25
+    elif not 0.65 <= pct <= 0.75:
+        avisos.append(f"protagonista {pct:.0%} del alto, ideal 65-75%")
+        nota -= 5
+    for i in range(len(actores)):
+        for j in range(i + 1, len(actores)):
+            solape = encime(actores[i]["caja"], actores[j]["caja"])
+            if solape > 0.18:
+                errores.append(f"encime {actores[i]['nombre']}/{actores[j]['nombre']} {solape:.0%}")
+                nota -= 20
+            elif solape > 0.05:
+                avisos.append(f"solape leve {actores[i]['nombre']}/{actores[j]['nombre']} {solape:.0%}")
+                nota -= 5
+    for actor in actores:
+        if actor.get("recorte_png"):
+            h = halo_blanco(actor["recorte_png"])
+            if h["ratio_halo"] > 0.35:
+                errores.append(f"halo blanco {actor['nombre']} ratio {h['ratio_halo']}")
+                nota -= 25
+            elif h["ratio_halo"] > 0.15:
+                avisos.append(f"borde claro {actor['nombre']} ratio {h['ratio_halo']}")
+                nota -= 8
+    if titulo_caja:
+        # cara aprox: tercio superior de la caja del protagonista
+        cara = {**prota["caja"], "alto": prota["caja"]["alto"] // 3}
+        if encime(titulo_caja, cara) > 0.02:
+            errores.append("titulo tapa la cara del protagonista")
+            nota -= 20
+    nota = max(0, nota)
+    veredicto = "ORO" if nota >= 90 and not errores else ("BLOQUEADO" if nota < 85 else "MEJORAR")
+    return {"nota": nota, "veredicto": veredicto, "errores": errores, "avisos": avisos,
+            "protagonista_pct_alto": round(pct, 3)}

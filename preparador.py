@@ -44,7 +44,7 @@ MIN_SHORT_EDGE = 300
 MAX_SEARCH_ROUNDS = 2
 MAX_CANDIDATES_PER_SOURCE_ROUND = 4
 ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP", "TIFF"}
-ALLOWED_DOWNLOAD_HOSTS = {"upload.wikimedia.org", "thumb.wikimedia.org", "images.metmuseum.org", "images2.metmuseum.org", "openaccess-cdn.clevelandart.org"}
+ALLOWED_DOWNLOAD_HOSTS = {"upload.wikimedia.org", "thumb.wikimedia.org", "images.metmuseum.org", "images2.metmuseum.org", "openaccess-cdn.clevelandart.org", "www.artic.edu", "ids.si.edu", "edan.si.edu", "iiif.micr.io", "www.rijksmuseum.nl"}
 
 
 class PreparationError(RuntimeError):
@@ -270,6 +270,114 @@ class ClevelandProvider:
         return candidates
 
 
+
+def _env_valor(nombre: str) -> str:
+    import os as _os
+    if _os.environ.get(nombre):
+        return _os.environ[nombre]
+    env_file = Path.home() / "workspace/.env-ayl"
+    if env_file.exists():
+        for linea in env_file.read_text(encoding="utf-8").splitlines():
+            if linea.startswith(nombre + "="):
+                return linea.split("=", 1)[1].strip().strip('"\'')
+    return ""
+
+
+class ArtInstituteChicagoProvider:
+    name = "Art Institute of Chicago"
+
+    def search(self, query: str, limit: int) -> list[Candidate]:
+        params = {"q": query, "limit": str(min(limit * 5, 50)),
+                  "fields": "id,title,image_id,is_public_domain,artist_title,date_display",
+                  "query[term][is_public_domain]": "true"}
+        result = _get_json("https://api.artic.edu/api/v1/artworks/search?" + urlencode(params))
+        candidates = []
+        for record in result.get("data", []):
+            if len(candidates) >= limit:
+                break
+            if not record.get("is_public_domain") or not record.get("image_id"):
+                continue
+            candidates.append(Candidate(
+                candidate_id=f"aic:{record['id']}", provider=self.name,
+                title=str(record.get("title") or "AIC artwork"),
+                page_url=f"https://www.artic.edu/artworks/{record['id']}",
+                image_url=f"https://www.artic.edu/iiif/2/{record['image_id']}/full/1686,/0/default.jpg",
+                license_name="CC0 1.0 (Art Institute of Chicago Open Access)",
+                license_url="https://www.artic.edu/open-access",
+                author=str(record.get("artist_title") or ""), credit="Art Institute of Chicago",
+                description="", object_date=str(record.get("date_display") or ""),
+                mime="image/jpeg", width=1686, height=0, public_domain=True))
+        return candidates
+
+
+class SmithsonianProvider:
+    name = "Smithsonian Open Access"
+
+    def search(self, query: str, limit: int) -> list[Candidate]:
+        clave = _env_valor("SMITHSONIAN_API_KEY")
+        if not clave:
+            raise PreparationError("SMITHSONIAN_API_KEY no esta en env: hueco Smithsonian")
+        params = {"q": f'{query} AND online_media_type:"Images"',
+                  "rows": str(min(limit * 5, 50)), "api_key": clave}
+        result = _get_json("https://api.si.edu/openaccess/api/v1.0/search?" + urlencode(params))
+        candidates = []
+        for row in result.get("response", {}).get("rows", []):
+            if len(candidates) >= limit:
+                break
+            content = row.get("content", {})
+            media = (content.get("descriptiveNonRepeating", {})
+                     .get("online_media", {}).get("media", []))
+            if not media:
+                continue
+            uso = str(media[0].get("usage", {}).get("access", ""))
+            if uso and uso != "CC0":
+                continue
+            candidates.append(Candidate(
+                candidate_id=f"smithsonian:{row.get('id', '')}", provider=self.name,
+                title=str(row.get("title") or "Smithsonian object"),
+                page_url=str(content.get("descriptiveNonRepeating", {}).get("record_link", "")),
+                image_url=str(media[0].get("content", "")),
+                license_name="CC0 1.0 (Smithsonian Open Access)",
+                license_url="https://www.si.edu/openaccess",
+                author="", credit=str(row.get("unitCode", "Smithsonian")),
+                description="", object_date="", mime="image/jpeg",
+                width=0, height=0, public_domain=True))
+        return candidates
+
+
+class RijksmuseumProvider:
+    name = "Rijksmuseum"
+
+    def search(self, query: str, limit: int) -> list[Candidate]:
+        # Linked Art sin clave: busqueda por titulo + objeto JSON
+        titulo = " ".join(query.split()[:3])
+        params = {"title": titulo, "imageAvailable": "true"}
+        result = _get_json("https://data.rijksmuseum.nl/search/collection?" + urlencode(params))
+        candidates = []
+        for item in result.get("orderedItems", []):
+            if len(candidates) >= limit:
+                break
+            try:
+                obj = _get_json(item["id"])
+            except Exception:
+                continue
+            texto = json.dumps(obj)
+            imagenes = re.findall(r"https://iiif\.micr\.io/[^\" ]+", texto)
+            if not imagenes or "publicdomain" not in texto:
+                continue
+            nombres = [n.get("content", "") for n in obj.get("identified_by", [])
+                       if n.get("type") == "Name"]
+            candidates.append(Candidate(
+                candidate_id=f"rijks:{item['id'].rsplit('/', 1)[-1]}", provider=self.name,
+                title=nombres[0] if nombres else titulo,
+                page_url=item["id"], image_url=imagenes[0],
+                license_name="Public domain (Rijksmuseum)",
+                license_url="https://creativecommons.org/publicdomain/mark/1.0/",
+                author="", credit="Rijksmuseum", description="", object_date="",
+                mime="image/jpeg", width=0, height=0, public_domain=True))
+        return candidates
+
+
 def build_asset_plan(script_text: str) -> dict[str, Any]:
     """Extract every distinct visual resource from VOZ/LLAMA calls."""
     try:
@@ -310,6 +418,11 @@ def build_asset_plan(script_text: str) -> dict[str, Any]:
         "urraca": "Urraca of Leon portrait painting",
         "alfonso": "Alfonso the Battler portrait painting",
         "leon": "Leon castle Spain painting",
+        "boabdil": "Boabdil portrait painting",
+        "isabel": "Isabella of Castile portrait painting",
+        "fernando": "Ferdinand of Aragon portrait painting",
+        "granada": "Granada Alhambra painting",
+        "alhambra": "Alhambra palace painting",
     }
     for item in resources.values():
         voice_context = " ".join(dict.fromkeys(scene["voz"] for scene in item["escenas"]))[:180]
@@ -383,12 +496,17 @@ def _contact_sheet(paths: list[Path], output: Path) -> None:
 IDENTIDAD_EXACTA = {
     "juana": (["juana", "joanna of castile", "joanna the mad", "juana la loca"], ["de silva", "la belle"]),
     "felipe": (["philip the handsome", "felipe el hermoso", "philip i of castile", "felipe i"], ["philip iv", "philip ii", "philip neri", "saint philip"]),
-    "carlos": (["charles v", "carlos v", "emperor charles"], ["charles i", "carlos i "]),
+    "carlos": (["charles v", "carlos v", "emperor charles", "karel v", "keizer karel"], ["charles i", "carlos i "]),
     "castilla": (["castile castle", "castilla castillo", "alcazar of segovia", "alcázar de segovia"], [".pdf", "record of spanish"]),
     "tordesillas": (["tordesillas"], []),
     "urraca": (["urraca"], []),
     "alfonso": (["alfonso the battler", "alfonso el batallador", "alfonso i of aragon"], []),
     "leon": (["leon castle", "león castillo", "castillo de leon"], []),
+    "boabdil": (["boabdil", "abu abdallah", "muhammad xii"], []),
+    "isabel": (["isabella of castile", "isabel de castilla", "isabel la catolica", "isabella i", "queen isabella"], ["isabella ii", "isabel ii"]),
+    "fernando": (["ferdinand of aragon", "fernando de aragon", "fernando el catolico", "ferdinand ii", "ferdinand v"], ["ferdinand vii", "fernando vii", "ferdinand vi"]),
+    "granada": (["granada"], [".pdf"]),
+    "alhambra": (["alhambra"], [".pdf"]),
 }
 
 def identidad_ok(recurso_id: str, titulo: str) -> bool:
@@ -417,7 +535,7 @@ def search_candidates(
     root.mkdir(parents=True, exist_ok=True)
     (root / "asset_plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
     if providers is None:
-        providers = [MetProvider(), ClevelandProvider(), CommonsProvider()]  # museum collections before Commons
+        providers = [MetProvider(), ClevelandProvider(), ArtInstituteChicagoProvider(), SmithsonianProvider(), RijksmuseumProvider(), CommonsProvider()]  # museos antes que Commons; Europeana/Harvard sin clave en env: hueco declarado
 
     resource_records: dict[str, Any] = {}
     global_errors: list[str] = []
@@ -428,6 +546,34 @@ def search_candidates(
         candidates: list[dict[str, Any]] = []
         image_paths: list[Path] = []
         queries = [item["consulta"], item["consulta"] + " museum public domain"]
+        # Banco de aprobados primero: sin API, sin repetir quemados
+        try:
+            import banco as _banco
+            for entrada in _banco.buscar(item["nombre"], reel_actual=root.name):
+                if entrada["quemado"]:
+                    global_errors.append(f"{item['nombre']} / banco {entrada['sha256'][:10]}: quemado en {entrada['quemado_en']}, no se repite")
+                    continue
+                origen_banco = Path(__file__).parent / entrada["archivo"]
+                if not origen_banco.exists():
+                    continue
+                destino = folder / origen_banco.name
+                if not destino.exists():
+                    destino.write_bytes(origen_banco.read_bytes())
+                candidates.append({
+                    "candidate_id": f"banco:{entrada['sha256'][:10]}", "provider": "Banco Kingdoms",
+                    "title": entrada["obra"], "page_url": entrada["fuente_url"],
+                    "image_url": entrada["fuente_url"], "license_name": entrada["licencia"],
+                    "license_url": "", "author": entrada["autor"], "credit": entrada["autor"],
+                    "description": "", "object_date": "", "mime": "image/jpeg",
+                    "width": 0, "height": 0, "public_domain": True, "ronda": 0,
+                    "archivo_local": str(destino.relative_to(root)),
+                    "bytes": entrada["bytes"], "sha256": entrada["sha256"],
+                    "descargado": True, "estado": "candidato_banco",
+                    "origen": entrada.get("origen", "museo"),
+                })
+                image_paths.append(destino)
+        except Exception as error:
+            global_errors.append(f"{item['nombre']} / banco: {error}")
         for round_number in range(1, rounds + 1):
             for provider in providers:
                 try:
@@ -447,6 +593,15 @@ def search_candidates(
                     seen.add(candidate.candidate_id)
                     try:
                         payload, response_mime = downloader(candidate.image_url)
+                        _sha = hashlib.sha256(payload).hexdigest()
+                        try:
+                            import banco as _banco
+                            _quemado = _banco.sha_quemado(_sha, reel_actual=root.name)
+                        except Exception:
+                            _quemado = []
+                        if _quemado:
+                            global_errors.append(f"{item['nombre']} / {candidate.candidate_id}: sha quemado en {_quemado}, no se repite")
+                            continue
                         image_format, width, height, verified_mime = _image_info(payload)
                         filename = _candidate_filename(candidate, image_format)
                         local_path = folder / filename
@@ -477,7 +632,7 @@ def search_candidates(
             "estado": "candidatos_disponibles" if candidates else "SIN_CANDIDATOS_VALIDOS",
             "fallback_requerido": not bool(candidates),
             "siguiente_accion": ("Muse: revisar hoja de contacto y elegir candidato" if candidates else
-                                 "Bloqueado tras 2 rondas; Muse debe evaluar Flow/HF con licencia declarada o informar faltante"),
+                                 "Sin pintura exacta tras rondas: fallback Google Flow o HF, el de mejor calidad, declarado generado (origen flow_declarado/hf_declarado, QA visual 8+), nunca museo"),
         }
 
     manifest = {
@@ -509,13 +664,29 @@ def _rembg_segment(payload: bytes) -> bytes:
     if _REMBG_SESSION is None:
         _REMBG_SESSION = new_session("u2net")
     result = remove(payload, session=_REMBG_SESSION)
-    if isinstance(result, bytes):
-        return result
-    if Image is None:
-        raise PreparationError("Pillow no está instalado")
-    buffer = BytesIO()
-    result.save(buffer, format="PNG")
-    return buffer.getvalue()
+    if not isinstance(result, bytes):
+        if Image is None:
+            raise PreparationError("Pillow no está instalado")
+        buffer = BytesIO()
+        result.save(buffer, format="PNG")
+        result = buffer.getvalue()
+    # Retratos oscuros (ej. Boabdil): u2net pierde al sujeto (<3%).
+    # Reintento con segmentador humano antes de declarar bloqueo.
+    try:
+        with Image.open(BytesIO(result)) as image:
+            alpha = image.convert("RGBA").getchannel("A")
+            subject = sum(1 for value in alpha.getdata() if value == 255)
+            ratio = subject / max(1, alpha.width * alpha.height)
+    except Exception:
+        ratio = 1.0
+    if ratio < 0.03:
+        retry = remove(payload, session=new_session("u2net_human_seg"))
+        if not isinstance(retry, bytes):
+            buffer = BytesIO()
+            retry.save(buffer, format="PNG")
+            retry = buffer.getvalue()
+        return retry
+    return result
 
 
 def _validate_rgba_cutout(payload: bytes) -> tuple[int, int, float]:
