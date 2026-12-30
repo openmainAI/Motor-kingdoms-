@@ -43,6 +43,79 @@ def _varianza_zona(im, caja):
     return ImageStat.Stat(zona.convert("L")).stddev[0] if zona.width and zona.height else 0
 
 
+def caja_rostro(caja: dict) -> dict:
+    """Caja facial ojos/nariz/boca: tercio superior, 60% central.
+    Misma definicion que render.caja_rostro (duplicada para evitar
+    import circular render <-> qa_postrender)."""
+    return {"x": caja["x"] + caja["ancho"] * 0.2, "y": caja["y"],
+            "ancho": caja["ancho"] * 0.6, "alto": caja["alto"] * 0.35}
+
+
+def _intersecta(a: dict, b: dict) -> bool:
+    return not (a["x"] + a["ancho"] <= b["x"] or b["x"] + b["ancho"] <= a["x"]
+                or a["y"] + a["alto"] <= b["y"] or b["y"] + b["alto"] <= a["y"])
+
+
+def inspeccion_temporal_rostro(trazabilidad: list) -> dict:
+    """Inspeccion frame a frame (no frame muestra): BLOQUEADO si un
+    objeto intersecta la caja facial de cualquier personaje en
+    cualquier instante, aunque la invasion sea transitoria."""
+    invasiones = []
+    for fr in trazabilidad or []:
+        for obj in fr.get("objetos", []):
+            for per in fr.get("personajes", []):
+                rostro = per.get("rostro") or caja_rostro(per["caja"])
+                if _intersecta(obj["caja"], rostro):
+                    invasiones.append({
+                        "t": fr.get("t"), "escena": fr.get("escena"),
+                        "objeto": obj["nombre"], "personaje": per["nombre"],
+                        "caja_objeto": obj["caja"], "caja_rostro": rostro})
+    return {"ok": not invasiones,
+            "frames_inspeccionados": len(trazabilidad or []),
+            "invasiones": invasiones,
+            "total_invasiones": len(invasiones)}
+
+
+def medir_ancho_visible_alpha(im_rgba, x: float, y: float,
+                              umbral: int = 16, ancho_canvas: int = 1080) -> dict:
+    """Ancho visible REAL medido sobre pixeles: bbox del canal alfa
+    (>umbral) de la capa ya redimensionada, desplazado a su posicion
+    en el frame final y recortado al lienzo. No es el ancho declarado
+    del asset: margenes transparentes y recorte de borde descuentan."""
+    alfa = im_rgba.getchannel("A").point(lambda v: 255 if v > umbral else 0)
+    bbox = alfa.getbbox()
+    if not bbox:
+        return {"ancho_visible_px": 0, "caja_visible": None}
+    x0 = max(0, round(x + bbox[0])); x1 = min(ancho_canvas, round(x + bbox[2]))
+    caja = {"x": x0, "y": round(y + bbox[1]),
+            "ancho": max(0, x1 - x0), "alto": bbox[3] - bbox[1]}
+    return {"ancho_visible_px": caja["ancho"], "caja_visible": caja}
+
+
+def medir_gloria_trazabilidad(trazabilidad: list) -> dict:
+    """Gloria medida por escena desde la trazabilidad de pixeles alfa
+    de cada frame: maximo y mediana del ancho visible, en px y %."""
+    por_escena: dict = {}
+    for fr in trazabilidad or []:
+        for g in fr.get("gloria", []):
+            por_escena.setdefault(fr["escena"], []).append(g)
+    resultado = {}
+    for escena, muestras in por_escena.items():
+        anchos = sorted(m["ancho_visible_px"] for m in muestras)
+        maximo = anchos[-1]
+        mediana = anchos[len(anchos) // 2]
+        resultado[escena] = {
+            "lugar": muestras[0]["nombre"],
+            "frames_medidos": len(muestras),
+            "ancho_visible_max_px": maximo,
+            "ancho_visible_mediana_px": mediana,
+            "ocupacion_max_pct": round(maximo / 1080 * 100, 1),
+            "ocupacion_mediana_pct": round(mediana / 1080 * 100, 1),
+            "metodo": "bbox alfa>16 de la capa gloria redimensionada, "
+                      "recortado al lienzo 1080, por frame"}
+    return resultado
+
+
 def escena_con_intencion(escena: dict, plan_escena: dict | None = None) -> dict:
     """Ningun plano se resuelve solo con personaje grande y fondo
     bonito: exige composicion (capas), profundidad (lugar/objeto o
@@ -65,7 +138,11 @@ def escena_con_intencion(escena: dict, plan_escena: dict | None = None) -> dict:
 
 
 def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
-                nota_geometrica=None) -> dict:
+                nota_geometrica=None, trazabilidad=None) -> dict:
+    # Inspeccion temporal rostro + gloria medida en pixeles: sin
+    # trazabilidad frame a frame no se certifica ninguna de las dos.
+    temporal_rostro = inspeccion_temporal_rostro(trazabilidad)
+    gloria_medida = medir_gloria_trazabilidad(trazabilidad)
     base = pathlib.Path(base)
     entradas = {(a["escena"], a["entidad"]): a for a in sincronizacion.get("apariciones", [])}
     plan_path = base / "plan-visual.json"
@@ -198,12 +275,48 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
                 nota = min(nota, 89)
             lugares = [a["nombre"] for a in e["actores"]
                        if a["tipo"] == "lugar" and a.get("llamado_en_escena")]
+            # invasion rostro en ESTA escena (cualquier frame): bloqueo
+            invasiones_escena = [i for i in temporal_rostro["invasiones"]
+                                 if i["escena"] == idx]
+            if invasiones_escena:
+                primera = invasiones_escena[0]
+                errores.append(
+                    f"objeto {primera['objeto']} invade rostro de "
+                    f"{primera['personaje']} en {len(invasiones_escena)} "
+                    f"frames (primero t={primera['t']}s): BLOQUEADO")
+                bloqueos.append(
+                    f"escena {idx}: {primera['objeto']} sobre rostro de "
+                    f"{primera['personaje']} x{len(invasiones_escena)} frames")
+                nota = min(nota, 40)
+            if any(a["tipo"] == "objeto" and a.get("llamado_en_escena")
+                   for a in e["actores"]) and not trazabilidad:
+                errores.append("objeto sin inspeccion temporal frame a "
+                               "frame: rostro no certificado")
+                bloqueos.append(f"escena {idx}: sin trazabilidad temporal")
+                nota = min(nota, 40)
+            # gloria MEDIDA en pixeles, nunca declarada
+            medicion = gloria_medida.get(idx)
+            if lugares and medicion is None:
+                errores.append("gloria sin medicion de pixeles en frame "
+                               "final: ancho declarado no certifica")
+                bloqueos.append(f"escena {idx}: gloria sin medir")
+                nota = min(nota, 40)
+            elif medicion and medicion["ancho_visible_max_px"] < 821:
+                errores.append(
+                    f"gloria medida {medicion['ancho_visible_max_px']}px "
+                    f"({medicion['ocupacion_max_pct']}%) < 821px (76%)")
+                bloqueos.append(f"escena {idx}: gloria medida chica")
+                nota = min(nota, 60)
             escenas_qa.append({"escena": idx, "nota": max(0, nota),
                                "errores": errores, "avisos": avisos,
                                "movimiento_diff": round(mov, 2),
                                "saturacion_media": sat, "brillo_medio": bri,
-                               "gloria_ancho_px": 1020 if lugares else None,
-                               "gloria_ocupacion_ancho_pct": round(1020/1080*100,1) if lugares else None,
+                               "gloria_ancho_px": (medicion["ancho_visible_max_px"]
+                                                   if medicion else None),
+                               "gloria_ocupacion_ancho_pct": (medicion["ocupacion_max_pct"]
+                                                              if medicion else None),
+                               "gloria_medicion": medicion,
+                               "invasiones_rostro_frames": len(invasiones_escena),
                                "intencion_escena": intencion,
                                "gloria_lugares": lugares,
                                "senales_oleo": senales})
@@ -226,5 +339,11 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
             "minima": min(notas) if notas else 0, "veredicto": veredicto,
             "bloqueos_criticos": bloqueos, "escenas": escenas_qa,
             "recortes_impecables": recortes,
+            "inspeccion_temporal_rostro": {
+                "ok": temporal_rostro["ok"],
+                "frames_inspeccionados": temporal_rostro["frames_inspeccionados"],
+                "total_invasiones": temporal_rostro["total_invasiones"],
+                "invasiones": temporal_rostro["invasiones"][:20]},
+            "gloria_medida_por_escena": {str(k): v for k, v in gloria_medida.items()},
             "oleo_estricto_errores": oleo_errores,
             "nota_geometrica_subnota": nota_geometrica}

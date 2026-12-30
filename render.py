@@ -59,19 +59,40 @@ def _intersecta(a: dict, b: dict) -> bool:
                 or a["y"] + a["alto"] <= b["y"] or b["y"] + b["alto"] <= a["y"])
 
 
-def recolocar_objeto_fuera_rostro(caja_obj: dict, cajas_personaje: list):
-    """Si el objeto invade ojos/nariz/boca, se desplaza lateral hasta
-    salir del rostro; devuelve (caja, recolocado, sigue_invadiendo)."""
+def recolocar_objeto_fuera_rostro(caja_obj: dict, cajas_personaje: list,
+                                  margen: int = 12):
+    """Si el objeto invade ojos/nariz/boca, busca en rejilla lateral
+    Y vertical (bajar el objeto bajo el rostro es valido: tabardo/
+    espada en primer plano bajo) la posicion mas cercana que no
+    intersecte ninguna caja facial con margen y quepa en lienzo.
+    Devuelve (caja, recolocado, sigue_invadiendo). v08 solo probaba
+    desplazamientos laterales y dibujaba invadiendo igual."""
     caja = dict(caja_obj)
-    rostros = [caja_rostro(c) for c in cajas_personaje]
+    rostros = [{"x": r["x"] - margen, "y": r["y"] - margen,
+                "ancho": r["ancho"] + 2 * margen,
+                "alto": r["alto"] + 2 * margen}
+               for r in (caja_rostro(c) for c in cajas_personaje)]
     if not any(_intersecta(caja, r) for r in rostros):
         return caja, False, False
-    for desplazamiento in (260, -260, 420, -420, 560, -560):
-        candidata = dict(caja, x=caja["x"] + desplazamiento)
-        if candidata["x"] < 0 or candidata["x"] + candidata["ancho"] > W:
-            continue
-        if not any(_intersecta(candidata, r) for r in rostros):
-            return candidata, True, False
+    candidatos = []
+    for dy in range(0, 901, 40):
+        for dx in range(-760, 761, 40):
+            if abs(dy) + abs(dx) > 900:
+                continue
+            if dx == 0 and dy == 0:
+                continue
+            candidata = dict(caja, x=caja["x"] + dx, y=caja["y"] + dy)
+            if candidata["x"] < 0 or candidata["x"] + candidata["ancho"] > W:
+                continue
+            if candidata["y"] < 0 or candidata["y"] + candidata["alto"] > H:
+                continue
+            if not any(_intersecta(candidata, r) for r in rostros):
+                # preferir bajar poco y moverse lateral poco; bajar
+                # bajo el rostro cuesta menos que cruzar la pantalla
+                candidatos.append((abs(dy) * 1.0 + abs(dx) * 1.6, candidata))
+    if candidatos:
+        candidatos.sort(key=lambda c: c[0])
+        return candidatos[0][1], True, False
     return caja, False, True
 
 
@@ -150,6 +171,10 @@ class Render:
         # lugares y objetos mismo registro); nada de nombrar()
         # primera palabra.
         self.objeto_rostro = {}
+        # trazabilidad frame a frame para QA temporal rostro y gloria
+        # medida en pixeles; se escribe trazabilidad-frames.json
+        self.trace = []
+        self.recolocar_cache = {}
 
     def img(self, path):
         if path not in self.cache:
@@ -265,6 +290,27 @@ class Render:
         return {"nombre": nombre, "caja": {"x": cx - r.width // 2, "y": pies - r.height,
                                            "ancho": r.width, "alto": r.height}}
 
+    _gloria_bbox_cache = {}
+
+    @classmethod
+    def _gloria_medida(cls, nombre, r, cx, cy):
+        """Ancho visible medido sobre pixeles alfa de la capa gloria
+        ya redimensionada y posicionada, recortado al lienzo."""
+        clave = (nombre, r.size)
+        if clave not in cls._gloria_bbox_cache:
+            alfa = r.getchannel("A").point(lambda v: 255 if v > 16 else 0)
+            cls._gloria_bbox_cache[clave] = alfa.getbbox()
+        bbox = cls._gloria_bbox_cache[clave]
+        if not bbox:
+            return {"nombre": nombre, "ancho_visible_px": 0, "caja_visible": None}
+        x0 = max(0, round(cx - r.width / 2 + bbox[0]))
+        x1 = min(W, round(cx - r.width / 2 + bbox[2]))
+        m = {"ancho_visible_px": max(0, x1 - x0),
+             "caja_visible": {"x": x0, "y": round(cy - r.height / 2 + bbox[1]),
+                              "ancho": max(0, x1 - x0), "alto": bbox[3] - bbox[1]}}
+        return {"nombre": nombre, "ancho_visible_px": m["ancho_visible_px"],
+                "caja_visible": m["caja_visible"]}
+
     def gloria(self, canvas, actor, t_local, inicio=0, escena_idx=0):
         """Lugar en gloria TODO recortado: silueta/mascara suave, sin tarjeta."""
         ruta = self.assets[actor["nombre"]]
@@ -297,7 +343,7 @@ class Render:
             self.paste(canvas, self.cache["gloria_resplandor"], 0, cy - 450, min(1, entrada))
             self.paste(canvas, self.cache[clave_s], cx - r.width / 2 + 14, cy - r.height / 2 + 16, min(1, entrada + 0.55))
             self.paste(canvas, r, cx - r.width / 2, cy - r.height / 2, min(1, entrada + 0.55))
-            return
+            return self._gloria_medida(actor["nombre"], r, cx, cy)
         im = self.grado_calido(self.img(ruta))
         if not ruta.lower().endswith(".png"):
             im = im.convert("RGBA")
@@ -326,6 +372,7 @@ class Render:
                         .filter(ImageFilter.GaussianBlur(14)))
         self.paste(canvas, sombra, cx - r.width / 2 + 14, cy - r.height / 2 + 16, min(1, entrada + 0.55))
         self.paste(canvas, r, cx - r.width / 2, cy - r.height / 2, min(1, entrada + 0.55))
+        return self._gloria_medida(actor["nombre"], r, cx, cy)
 
     def objeto(self, canvas, actor, t_local, dur, inicio=0, escena_idx=0,
                cajas_personaje=None):
@@ -344,26 +391,58 @@ class Render:
         entrada = self.spring((t_local - offset) / 0.6)
         punch = 1 + 0.09 * math.exp(-((t_local - offset - 0.8) ** 2) / 0.12)
         cfg = self.objeto_cfg.get(nombre, {})
-        alto = round(alto_objeto(nombre, cfg) * (0.82 + 0.18 * entrada) * punch
-                     * (1 + 0.008 * math.sin(t_local * 2.0)))
-        clave = ("objeto", nombre, round(alto / 8) * 8)
-        if clave not in self.resize_cache:
-            self.resize_cache[clave] = im.resize(
-                (round(im.width * clave[2] / im.height), clave[2]), Image.LANCZOS)
-        r = self.resize_cache[clave]
-        cx = cfg.get("cx", 795 if actor["pos"]["zona"] != "izquierda" else 285)
+        alto_base = round(alto_objeto(nombre, cfg) * (0.82 + 0.18 * entrada) * punch
+                          * (1 + 0.008 * math.sin(t_local * 2.0)))
+        cx0 = cfg.get("cx", 795 if actor["pos"]["zona"] != "izquierda" else 285)
         estado = self.estado_actor(actor, inicio + t_local)
         if estado:
-            cx += max(-120, min(120, estado["x"] - actor["pos"]["x"]))
-        cy = cfg.get("cy", 1040) + round(9 * math.sin(t_local * 1.7))
-        caja_obj = {"x": cx - r.width // 2, "y": cy - r.height // 2,
-                    "ancho": r.width, "alto": r.height}
-        caja_obj, recolocado, invade = recolocar_objeto_fuera_rostro(
-            caja_obj, cajas_personaje or [])
-        if recolocado or invade:
-            self.objeto_rostro[nombre] = {"recolocado": recolocado,
-                                          "invade_rostro": invade}
-            cx = caja_obj["x"] + r.width // 2
+            cx0 += max(-120, min(120, estado["x"] - actor["pos"]["x"]))
+        cy0 = cfg.get("cy", 1040) + round(9 * math.sin(t_local * 1.7))
+        # Garantia rostro libre en TODO frame: recolocar lateral/
+        # vertical y, si aun invade, reducir el objeto hasta que
+        # quepa fuera de toda caja facial. Nunca dibujar invadiendo
+        # en silencio (defecto v08): si ni reducido cabe, se registra
+        # invasion y QA temporal bloquea el mp4.
+        r = caja_obj = None
+        recolocado = invade = True
+        for factor in (1.0, 0.92, 0.84, 0.76, 0.68, 0.60, 0.52, 0.44):
+            alto = round(alto_base * factor)
+            clave = ("objeto", nombre, round(alto / 8) * 8)
+            if clave not in self.resize_cache:
+                self.resize_cache[clave] = im.resize(
+                    (round(im.width * clave[2] / im.height), clave[2]),
+                    Image.LANCZOS)
+            candidato_r = self.resize_cache[clave]
+            caja_cand = {"x": cx0 - candidato_r.width // 2,
+                         "y": cy0 - candidato_r.height // 2,
+                         "ancho": candidato_r.width, "alto": candidato_r.height}
+            clave_rec = (nombre, clave[2], round(cx0 / 20), round(cy0 / 20),
+                         tuple((round(c["x"] / 20), round(c["y"] / 20),
+                                round(c["ancho"] / 20), round(c["alto"] / 20))
+                               for c in (cajas_personaje or [])))
+            if clave_rec not in self.recolocar_cache:
+                self.recolocar_cache[clave_rec] = recolocar_objeto_fuera_rostro(
+                    caja_cand, cajas_personaje or [])
+            caja_cand, rec_cand, invade_cand = self.recolocar_cache[clave_rec]
+            # la caja cacheada puede venir de un frame vecino: revalidar
+            # contra las cajas reales de ESTE frame antes de aceptar
+            if not invade_cand and any(
+                    _intersecta(caja_cand, caja_rostro(c))
+                    for c in (cajas_personaje or [])):
+                caja_cand, rec_cand, invade_cand = recolocar_objeto_fuera_rostro(
+                    caja_cand, cajas_personaje or [])
+            r, caja_obj = candidato_r, caja_cand
+            recolocado = rec_cand or factor < 1.0
+            invade = invade_cand
+            if not invade:
+                break
+        cx = caja_obj["x"] + r.width // 2
+        cy = caja_obj["y"] + r.height // 2
+        previo = self.objeto_rostro.get(nombre, {})
+        self.objeto_rostro[nombre] = {
+            "recolocado": bool(previo.get("recolocado") or recolocado),
+            "invade_rostro": bool(previo.get("invade_rostro") or invade),
+            "frames_invadiendo": previo.get("frames_invadiendo", 0) + (1 if invade else 0)}
         opacity = min(1.0, entrada + 0.4)
         if t_local > dur - 0.7:  # salida suave
             opacity *= max(0.0, (dur - t_local) / 0.7)
@@ -439,25 +518,43 @@ class Render:
             self.fondo_cache["vineta"] = Image.eval(vig.filter(ImageFilter.GaussianBlur(180)),
                                                     lambda v: 255 - v)
         canvas.paste(Image.new("RGBA", (W, H), (0, 0, 0, 45)), (0, 0), self.fondo_cache["vineta"])
+        gloria_frame = []
         for actor in e["actores"]:
             # lugar/objeto solo actuan en escenas donde fueron llamados
             # (keyframes en la escena); no persisten como pegatina
             if actor["tipo"] == "lugar" and actor.get("llamado_en_escena"):
-                self.gloria(canvas, actor, t_local, e["inicio"], idx)
-                self.gloria_ocupacion[idx] = {
-                    "lugar": actor["nombre"], "ancho_px": GLORIA_ANCHO,
-                    "ocupacion_ancho_pct": round(GLORIA_ANCHO / W * 100, 1),
-                    "minimo_76pct_px": GLORIA_MIN_PX}
-        cajas_personaje = []
+                medida = self.gloria(canvas, actor, t_local, e["inicio"], idx)
+                if medida:
+                    gloria_frame.append(medida)
+                    previa = self.gloria_ocupacion.get(idx, {})
+                    if medida["ancho_visible_px"] >= previa.get("ancho_px", 0):
+                        self.gloria_ocupacion[idx] = {
+                            "lugar": actor["nombre"],
+                            "ancho_px": medida["ancho_visible_px"],
+                            "ocupacion_ancho_pct": round(
+                                medida["ancho_visible_px"] / W * 100, 1),
+                            "minimo_76pct_px": GLORIA_MIN_PX,
+                            "metodo": "medido bbox alfa en frame, no declarado"}
+        cajas_personaje, personajes_frame = [], []
         for actor in e["actores"]:
             if actor["tipo"] == "personaje":
                 dibujado = self.personaje(canvas, actor, t_local, dur, e["inicio"], idx)
                 if dibujado and dibujado["caja"]["ancho"] > 1:
                     cajas_personaje.append(dibujado["caja"])
+                    personajes_frame.append({
+                        "nombre": actor["nombre"], "caja": dibujado["caja"],
+                        "rostro": caja_rostro(dibujado["caja"])})
+        objetos_frame = []
         for actor in e["actores"]:
             if actor["tipo"] == "objeto" and actor.get("llamado_en_escena"):
-                self.objeto(canvas, actor, t_local, dur, e["inicio"], idx,
-                            cajas_personaje)
+                dibujado = self.objeto(canvas, actor, t_local, dur, e["inicio"], idx,
+                                       cajas_personaje)
+                if dibujado:
+                    objetos_frame.append(dibujado)
+        self.trace.append({"t": round(t, 4), "escena": idx,
+                           "personajes": personajes_frame,
+                           "objetos": objetos_frame,
+                           "gloria": gloria_frame})
         tit = next((a["titulo"] for a in e["actores"] if a["tipo"] == "titulo"), None)
         if tit:
             self.titulo(canvas, tit, t_local)
@@ -529,9 +626,11 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
     proc.wait()
     if proc.returncode != 0 or not salida.exists():
         return {"ok": False, "errores": ["ffmpeg fallo en render"]}
+    (base / "trazabilidad-frames.json").write_text(
+        json.dumps(r.trace, ensure_ascii=False), encoding="utf-8")
     qa_post = qa_postrender.evaluar_mp4(
         salida, timeline, sincronizacion, inventory, base,
-        nota_geometrica=[n["nota"] for n in notas])
+        nota_geometrica=[n["nota"] for n in notas], trazabilidad=r.trace)
     (base / "qa-postrender.json").write_text(
         json.dumps(qa_post, indent=2, ensure_ascii=False), encoding="utf-8")
     return {"ok": qa_post["veredicto"] == "ORO", "salida": str(salida),

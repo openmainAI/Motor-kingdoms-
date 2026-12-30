@@ -25,10 +25,15 @@ visto de Alejandro no se publica.
   complementarios con funcion (heraldica, profundidad, objeto primer
   plano), evolucion del protagonista. Salida plan-visual.json.
 - `render.py`: ejecuta timeline + keyframes interpolados + objeto +
-  sincronizacion + plan visual = mp4 1080x1920 30fps.
+  sincronizacion + plan visual = mp4 1080x1920 30fps. Objeto nunca
+  invade caja facial: recoloca lateral/vertical y reduce escala si
+  hace falta. Escribe trazabilidad-frames.json por frame.
 - `qa_visual.py`: nota geometrica por escena (subnota).
 - `qa_postrender.py`: QA sobre frames reales del mp4, nota por escena,
   promedio >=90 oro, ninguna <85, bloqueo si falta recurso.
+  Inspeccion temporal rostro frame a frame (BLOQUEADO si objeto
+  intersecta ojos/nariz/boca en cualquier instante) y gloria medida
+  sobre pixeles alfa px/% por escena, nunca declarada.
 
 ## Como correr
     .venv-kingdoms-assets/bin/python -m unittest discover -p 'test_*.py'
@@ -50,6 +55,12 @@ visto de Alejandro no se publica.
   completo, fondo vivido sin blur/oscurecer, protagonista y gloria
   sincronizados, objeto fuera de rostro, QA aparicion real y ok
   solo si ORO. Ver MEJORAS-AUDITORIA-GPT.md y REFERENCIAS-KINGDOMS.md.
+- Boabdil v08: NO APROBADO, escudo/espada invadian rostro y gloria
+  era declarada. Boabdil v09 corrige: 991 frames inspeccionados,
+  0 invasiones, gloria medida 1044-1061px en escenas con gloria,
+  QA ORO tecnico. Ver MEJORAS-V09.md. Sin publicar.
+- Felipe IV v01: contacto presentado, espera visto; no renderizar
+  hasta orden tras Boabdil.
 - Juana v04: bloqueada inventario 1/5 exacto, huecos Flow/HF pendientes.
 - Banco: indice en banco/indice.json (solo indice en repo, assets en VM).
 
