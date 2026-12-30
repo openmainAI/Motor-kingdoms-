@@ -67,15 +67,24 @@ def plan(guion: str, inventory: dict) -> dict:
                     "detras del protagonista ocupando mas de 3/4 de pantalla")
                 comp["regla"] = ("complementario solo oleo/epoca/Flow declarado; "
                                  "sin exacto, generar en Flow y declarar")
+        sem = analizar_beat(bloque["voz"], bloque["llamadas"])
         escenas.append({
             "escena": idx, "inicio": bloque["inicio"], "voz": bloque["voz"],
+            "semantica": sem,
+            "direccion": {"encuadre": sem["encuadre"], "foco": sem["foco"],
+                          "camara": sem["camara"],
+                          "cartografia": sem["cartografia"],
+                          "entrada_salida": "entra al nombrarlo, permanece "
+                          "mientras la narracion lo sostiene, sale al cambiar "
+                          "el acontecimiento"},
+            "recursos": recursos_para_beat(sem, inventory),
             "obligatorios": obligatorios, "complementarios": complementarios,
             "decorativos": [{"tipo": "vineta_y_sombra_papel",
                              "funcion": "profundidad sin distraer"}],
             "evolucion_protagonista": {"escala": round(escala_prota, 3),
                                        "descripcion": evolucion},
             "cierre_payoff": idx == len(bloques) - 1})
-    return {"version": "1.0.0", "escenas": escenas,
+    return {"version": "2.0.0-semantico", "escenas": escenas,
             "regla": "oleo estricto: complementarios solo oleo_museo/pintura_historica/representacion_epoca/flow_declarado/hf_declarado; sin exacto, prompt Flow oleo listo"}
 
 
@@ -84,3 +93,101 @@ def guardar(base: pathlib.Path, guion: str, inventory: dict) -> dict:
     (base / "plan-visual.json").write_text(
         json.dumps(p, indent=2, ensure_ascii=False), encoding="utf-8")
     return p
+
+# --- Director semantico (orden 30 dic 2026): comprende el guion ---
+# Lexico de acontecimientos/entidades/acciones. Cada beat decide que
+# mostrar y por que; el encuadre sale del significado, no de plantilla.
+LEXICO = {
+ "objeto": ["trono","corona","llaves","llave","espada","escudo","bandera",
+   "estandarte","pergamino","cetro","anillo","sello","moneda","cruz"],
+ "animal": ["caballo","caballos","caballeria","jinete","jinetes","halcon"],
+ "arquitectura": ["castillo","fortaleza","alcazar","palacio","muralla","murallas",
+   "torre","torres","catedral","mezquita","puente","puerta"],
+ "ciudad": ["ciudad","capital","pueblo","villa","puerto"],
+ "territorio": ["reino","reinos","territorio","frontera","fronteras","imperio",
+   "provincia","tierras","dominio","corona de"],
+ "pueblo": ["pueblo","gente","campesinos","soldados","tercios","ejercito","tropas","multitud"],
+}
+ACCIONES = {
+ "entrega": ["entrega","entregar","rinde","rendicion","cede","devuelve"],
+ "batalla": ["batalla","guerra","asedio","cercada","ataca","defiende","carga","choque"],
+ "coronacion": ["corona","coronado","hereda","proclama","reina","rey de"],
+ "expansion": ["conquista","conquistan","expande","anexa","gana territorio","avanzan"],
+ "perdida": ["pierde","perdida","cae","exilio","expulsa","se parte","se separa"],
+ "muerte": ["muere","muerte","asesina","ejecuta"],
+ "encierro": ["encierran","prision","encerrada","cautiva"],
+ "viaje": ["llega","parte","cruza","marcha","huye"],
+}
+CARTOGRAFIA_OK = {"expansion","perdida"}  # + territorio/frontera nombrado
+
+def _contiene(voz, palabras):
+    import re
+    return [p for p in palabras
+            if re.search(r"(?<![a-z])" + re.escape(p) + r"(?![a-z])", voz)]
+
+def analizar_beat(voz_raw: str, llamadas: list | None = None) -> dict:
+    voz = tp.norm(voz_raw)
+    entidades = {tipo: _contiene(voz, pal) for tipo, pal in LEXICO.items()}
+    entidades = {k: v for k, v in entidades.items() if v}
+    acciones = [a for a, pal in ACCIONES.items() if _contiene(voz, pal)]
+    nombrados = [{"entidad": c["nombre"], "tipo": c["tipo"]}
+                 for c in (llamadas or []) if c["tipo"] in motor_v6.ASSET_TYPES]
+    # Encuadre por significado: objeto de la accion = detalle; batalla/
+    # territorio = general; emocion/muerte/encierro = primer plano;
+    # coronacion/entrega con actores = medio; resto busto/medio.
+    if "entrega" in acciones and entidades.get("objeto"):
+        encuadre, foco = "detalle_objeto_con_actores", entidades["objeto"][0]
+    elif "batalla" in acciones or "caballeria" in voz or "carga" in voz:
+        encuadre, foco = "plano_general_accion", "accion"
+    elif any(a in acciones for a in ("muerte","encierro")):
+        encuadre, foco = "primer_plano", "rostro"
+    elif entidades.get("objeto") and not nombrados:
+        encuadre, foco = "detalle_objeto", entidades["objeto"][0]
+    elif any(a in acciones for a in ("coronacion","expansion","perdida")):
+        encuadre, foco = "plano_medio_monumental", "protagonista_y_lugar"
+    else:
+        encuadre, foco = "busto_o_medio", "protagonista"
+    cartografia = bool(
+        (set(acciones) & CARTOGRAFIA_OK and entidades.get("territorio"))
+        or _contiene(voz, ["frontera","fronteras","territorio","se parte el reino",
+                           "pierde el reino","conquista el reino","expansion"]))
+    camara = {"detalle_objeto_con_actores":"punch_zoom_al_objeto_al_nombrarlo",
+      "plano_general_accion":"travelling_lateral_parallax_capas",
+      "primer_plano":"push_in_lento_sobre_rostro",
+      "detalle_objeto":"punch_zoom_detalle",
+      "plano_medio_monumental":"parallax_gloria_detras_protagonista",
+      "busto_o_medio":"deriva_suave_con_spring_de_entrada"}[encuadre]
+    necesarios = []
+    for n in nombrados:
+        necesarios.append({**n, "por_que": "nombrado en la narracion"})
+    for tipo, pals in entidades.items():
+        for p in pals:
+            if not any(tp.norm(n["entidad"]) == p for n in nombrados):
+                necesarios.append({"entidad": p, "tipo": tipo,
+                    "por_que": f"la narracion lo menciona ({tipo})"})
+    return {"que_sucede": acciones or ["presentacion"], "entidades": entidades,
+            "nombrados": nombrados, "elementos_necesarios": necesarios,
+            "encuadre": encuadre, "foco": foco, "camara": camara,
+            "cartografia": {"usar": cartografia,
+                "motivo": ("territorio/frontera/conquista/perdida narrado"
+                           if cartografia else "sin acontecimiento territorial: no decorativo")},
+            "cuerpo_completo": "solo si la accion lo exige, no impuesto"}
+
+def recursos_para_beat(sem: dict, inventory: dict) -> list:
+    en_inv = {tp.norm(r.get("nombre","")) for r in inventory.get("resources",{}).values()
+              if not oleo_estricto.validar_recurso(r.get("nombre",""), r)}
+    salida = []
+    for e in sem["elementos_necesarios"]:
+        nombre = e["entidad"]
+        if tp.norm(nombre) in en_inv:
+            salida.append({**e, "estado": "en_inventario_oleo"})
+        else:
+            salida.append({**e, "estado": "solicitar_flow_declarado",
+                "prompt_flow_oleo": oleo_estricto.prompt_flow_oleo(
+                    nombre, f"{e['tipo']} de la escena, oleo historico "
+                    "cinematografico, textura pictorica, luz natural, "
+                    "arquitectura/vestuario coherentes con la epoca, "
+                    "composicion monumental documental, recorte limpio"),
+                "regla": "primero pintura/oleo/representacion historica; "
+                         "sin exacto o calidad insuficiente, Flow declarado con QA"})
+    return salida

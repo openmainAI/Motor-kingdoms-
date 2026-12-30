@@ -348,3 +348,39 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
             "gloria_medida_por_escena": {str(k): v for k, v in gloria_medida.items()},
             "oleo_estricto_errores": oleo_errores,
             "nota_geometrica_subnota": nota_geometrica}
+
+def qa_semantico(plan: dict, sincronizacion: dict | None = None) -> dict:
+    """QA de significado: correspondencia narracion-imagen por escena.
+    Bloquea: elemento necesario sin recurso ni solicitud Flow, mapa sin
+    acontecimiento territorial, encuadre que no corresponde a la accion,
+    desincronizacion declarada. Sin creditos: pura logica sobre el plan."""
+    bloqueos, notas = [], []
+    sync = sincronizacion or {}
+    if sync.get("estado") == "INCIERTO":
+        bloqueos.append("desincronizacion: sincronizador INCIERTO")
+    for esc in plan.get("escenas", []):
+        sem, direc = esc.get("semantica", {}), esc.get("direccion", {})
+        nota = 100
+        for r in esc.get("recursos", []):
+            if r.get("estado") not in ("en_inventario_oleo",
+                                       "solicitar_flow_declarado"):
+                bloqueos.append(f"escena {esc['escena']}: {r.get('entidad')} "
+                                "sin recurso ni solicitud Flow")
+                nota -= 30
+        if direc.get("cartografia", {}).get("usar") and not sem.get(
+                "cartografia", {}).get("usar"):
+            bloqueos.append(f"escena {esc['escena']}: mapa decorativo/falso")
+            nota -= 40
+        acciones = sem.get("que_sucede", [])
+        if "entrega" in acciones and "detalle" not in direc.get("encuadre",""):
+            bloqueos.append(f"escena {esc['escena']}: entrega sin detalle del objeto")
+            nota -= 25
+        if "batalla" in acciones and direc.get("encuadre") != "plano_general_accion":
+            bloqueos.append(f"escena {esc['escena']}: batalla sin plano de accion")
+            nota -= 25
+        notas.append(max(0, nota))
+    promedio = round(sum(notas) / len(notas), 1) if notas else 0
+    ok = not bloqueos and promedio >= 90 and all(n >= 85 for n in notas)
+    return {"ok": ok, "promedio": promedio, "notas": notas,
+            "bloqueos": bloqueos,
+            "veredicto": "ORO" if ok else "BLOQUEADO"}
