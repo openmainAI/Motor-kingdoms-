@@ -68,3 +68,17 @@ no merge a `main`, no publicar. No se autoriza paso a VM ni mejora 2.
 - Pendiente: revisión técnica, veto OpenCode y aprobación expresa de
   Alejandro (aprobación ejecutiva). CI PASS no aprueba la mejora 1.
   No paso a VM, no mejora 2, no merge a `main` sin su sí.
+
+## Veto OpenCode Redmi y resolución 2026-12-30 8:05 pm CST
+- Dictamen inicial: REQUEST CHANGES (4 cambios).
+- Correcciones motor-v6: audio ausente bloquea sin LUFS/true peak;
+  negro ratio 0.995 luma<=16 media<=20 claroscuro pasa;
+  shutil.which ffmpeg/ffprobe separado rutas explícitas;
+  timeout dinámico duración/resolución/FPS piso 60 techo 1800,
+  Popen select+deadline kill.
+- Commits qa 006ef9ff73620dc4815ae037c4988c0c92b89a68 tests fb8029e373509b93069472f05967d4c0089d9fc7.
+- QA 22/22, suite motor 152/152.
+- CI https://github.com/openmainAI/Motor-kingdoms-/actions/runs/52883831632
+- Re-auditoría OpenCode Redmi: APPROVE 22/22 hashes idénticos.
+- main intacta 1e6f4452af9cd35cc5482686d2b47befe28f220f.
+- Aprobación ejecutiva pendiente. No mejora 2.
