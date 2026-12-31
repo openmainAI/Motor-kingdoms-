@@ -59,8 +59,12 @@ class AuditoriaGptTests(unittest.TestCase):
             fondo = pathlib.Path(td) / "fondo.jpg"
             Image.new("RGB", (1000, 647), (90, 70, 50)).save(fondo)
             inv["fondos_por_escena"] = {"0": {
-                "path": "fondo.jpg", "estilo": "oleo_museo",
-                "visual_contract": contrato(reviewed_asset_sha256=hashlib.sha256(
+                "path": "fondo.jpg", "estilo": "flow_declarado", "qa_visual": 9,
+                "escenario_vacio": True, "sin_personajes": True,
+                "visual_contract": contrato(source_kind="google_flow_oil",
+                    provider="Google Flow", prompt_sha256="x", generation_declared=True,
+                    escenario_vacio=True, sin_personajes=True,
+                    reviewed_asset_sha256=hashlib.sha256(
                     fondo.read_bytes()).hexdigest())}}
             errores = render.gate_inventario(inv, pathlib.Path(td))
             self.assertTrue(any("BLOQUEA" in e for e in errores), errores)

@@ -87,3 +87,4 @@ visto de Alejandro no se publica.
 - MP4 sha256 antes/después: f6bed6f4c6221b3234310f6b83f9f5fbdef28554a811f10bb7c59a8c350f1d2a
 - Revisión técnica y veto OpenCode: APPROVE, ya no pendientes. Aprobación ejecutiva GPT/Alejandro registrada.
 - Skipped=1: test_objeto_aparece_en_frame sin produccion boabdil-v04 en clon, justificado.
+- Fondo Kingdoms: Google Flow escenario vacio oleo sin personajes, puerta en oleo_estricto.

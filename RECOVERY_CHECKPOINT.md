@@ -96,3 +96,4 @@ no merge a `main`, no publicar. No se autoriza paso a VM ni mejora 2.
 - Boabdil v11: ORO, -17.77 LUFS, -1.69 dBTP, sha256 f6bed6f4c6221b3234310f6b83f9f5fbdef28554a811f10bb7c59a8c350f1d2a intacto
 - Veto OpenCode APPROVE, revisión técnica aprobada.
 - Skipped=1 identificado: test_director.test_objeto_aparece_en_frame, motivo "sin produccion boabdil-v04" en clon VM (producción no incluida en repo). No oculta fallo QA técnico; 22/22 MP4 corrieron.
+- Cambio fondo Flow vacio oleo sin personajes, rama motor-v6.

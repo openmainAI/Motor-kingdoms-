@@ -55,3 +55,10 @@ amplio (ej. rey de Europa y Africa), el mapa entra dando detalles en
 ese momento. Ciudad que no esta a nivel de la obra se edita hasta
 igualarla: detalle, luz, color, escala e integracion. Cada elemento
 con funcion narrativa, nunca plantilla.
+
+## Fondo Google Flow escenario vacio (Alejandro 30 dic 2026, 10:36 pm)
+Fondo a fuerzas Google Flow exclusivamente escenario vacio estilo oleo,
+sin personajes ni nada (ejemplos salon gotico y ventana piedra).
+Nunca retrato protagonista como fondo. Puerta oleo_estricto.validar_fondo:
+flow_declarado + escenario_vacio=true + sin_personajes=true +
+visual_contract google_flow_oil; retrato/personaje en fondo bloquea.

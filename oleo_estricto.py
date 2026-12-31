@@ -98,8 +98,42 @@ def validar_inventario(inventory: dict, base=None,
             errores += validar_recurso(
                 f"fondo escena {esc}",
                 {"estilo": fondo.get("estilo") or fondo.get("origen"),
-                 "asset": fondo.get("path", "")})
+                 "asset": fondo.get("path", ""), "qa_visual": fondo.get("qa_visual", 9)})
+            errores += validar_fondo(f"fondo escena {esc}", fondo)
     return errores
+
+
+def validar_fondo(nombre: str, fondo: dict) -> list[str]:
+    """Fondo Kingdoms a fuerzas Google Flow escenario vacio oleo.
+
+    Orden Alejandro 30 dic 2026: exclusivamente escenario vacio estilo
+    oleo, sin personajes ni nada; nunca retrato protagonista como fondo.
+    """
+    errores=[]
+    estilo=estilo_de(fondo)
+    if estilo!="flow_declarado":
+        errores.append(f"{nombre}: fondo debe ser flow_declarado Google Flow escenario vacio oleo, no '{estilo or 'sin estilo'}'")
+    if fondo.get("escenario_vacio") is not True:
+        errores.append(f"{nombre}: falta escenario_vacio=true (sin personajes ni nada)")
+    if fondo.get("sin_personajes") is not True:
+        errores.append(f"{nombre}: falta sin_personajes=true")
+    for campo in ("personaje","protagonista","retrato","personajes"):
+        if fondo.get(campo):
+            errores.append(f"{nombre}: {campo} en fondo rechazado, escenario vacio")
+    contrato=fondo.get("visual_contract") or {}
+    if isinstance(contrato,dict) and contrato:
+        if contrato.get("source_kind")!="google_flow_oil":
+            errores.append(f"{nombre}: visual_contract source_kind debe ser google_flow_oil")
+        if contrato.get("escenario_vacio") is not True or contrato.get("sin_personajes") is not True:
+            errores.append(f"{nombre}: contrato sin escenario_vacio/sin_personajes true")
+    return errores
+
+
+def prompt_flow_fondo(escenario: str) -> str:
+    return (f"Oil painting on canvas, empty historical interior/exterior, {escenario}, "
+            "no people, no characters, no portraits, no figures, no animals, "
+            "visible brushstrokes, warm golden light, stone architecture, "
+            "vertical 9:16, no text, no watermark, no modern objects")
 
 
 def prompt_flow_oleo(elemento: str, contexto: str = "") -> str:
@@ -244,7 +278,8 @@ def gate_oleo_estricto(inventory: dict, base=None) -> list[str]:
         errores += validar_recurso(
             f"fondo escena {esc}",
             {"estilo": fondo.get("estilo") or fondo.get("origen"),
-             "asset": fondo.get("path", "")})
+             "asset": fondo.get("path", ""), "qa_visual": fondo.get("qa_visual", 9)})
+        errores += validar_fondo(f"fondo escena {esc}", fondo)
         errores += _contrato_errores(f"fondo escena {esc}",
                                       fondo.get("visual_contract"),
                                       fondo.get("path"), base)
