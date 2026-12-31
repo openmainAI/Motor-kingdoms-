@@ -25,6 +25,7 @@ import qa_postrender
 import qa_tecnico
 import oleo_estricto
 import repeticion
+import movimientos
 
 W, H, FPS = 1080, 1920, 30
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
@@ -417,8 +418,12 @@ class Render:
         if t_local < offset:
             return {"nombre": nombre, "caja": {"x": 0, "y": 0, "ancho": 1, "alto": 1}}
         entrada = self.spring((t_local - offset) / 0.65)
+        mov = getattr(self, "mov_frame", {})
         punch = 1 + 0.05 * math.exp(-((t_local - offset - 0.35) ** 2) / 0.06)
-        rehook = 1 + 0.028 * math.exp(-(((inicio + t_local) % 6.0) - 0.4) ** 2 / 0.10)
+        if "punch" in mov:  # M4 consumido, acotado para no cortar rostro
+            punch *= 1 + (mov["punch"] - 1) * 0.35
+        rehook = mov.get("rehook", 1 + 0.028 * math.exp(
+            -(((inicio + t_local) % 6.0) - 0.4) ** 2 / 0.10))
         alto = round(alto_base * (0.84 + 0.16 * entrada) * punch * rehook
                      * (1 + 0.011 * math.sin(t_local * 2.6)))  # bob: nada quieto >1.2s
         clave = (nombre, ruta_var, round(alto / 8) * 8)
@@ -437,6 +442,7 @@ class Render:
         if anim in ("desplaza", "crece"):
             cx -= round((1 - entrada) * 120)
         cx += round(14 * math.sin(t_local * 1.35))  # deriva continua 2.5D
+        cx += round(mov.get("parallax_px", {}).get("personaje", 0))  # M2
         opacity = actor.get("opacidad", 1.0)
         if actor.get("sale"):
             cx -= round(max(0, t_local - (dur - 1.4)) * 130)
@@ -582,6 +588,9 @@ class Render:
             im = im.crop(bbox)
         entrada = self.spring((t_local - offset) / 0.6)
         punch = 1 + 0.09 * math.exp(-((t_local - offset - 0.8) ** 2) / 0.12)
+        mov_o = getattr(self, "mov_frame", {})
+        if "pulso_objeto" in mov_o:  # M5 consumido
+            punch *= mov_o["pulso_objeto"]
         cfg = self.objeto_cfg.get(nombre, {})
         enc_obj, _ = parametros_encuadre(self.plan_visual, escena_idx)
         factor_detalle = 1.35 if enc_obj.startswith("detalle_objeto") else 1.0
@@ -681,6 +690,11 @@ class Render:
         dur = e["fin"] - e["inicio"]
         t_local = t - e["inicio"]
         p = t_local / dur if dur else 0
+        sel_mov = []
+        if idx < len(self.plan_visual.get("escenas", [])):
+            sel_mov = self.plan_visual["escenas"][idx].get("movimientos", [])
+        mov = movimientos.parametros_frame(sel_mov, t_local, dur, idx)
+        self.mov_frame = mov
         fondo_nombre = next((a["nombre"] for a in e["actores"] if a["tipo"] == "lugar"),
                             e["actores"][0]["nombre"])
         fondo_esc = self.fondos_por_escena.get(str(idx), {})
@@ -688,8 +702,11 @@ class Render:
         clave_f = (fondo_ruta, idx, round(p * 12))
         if clave_f not in self.fondo_cache:
             f = self.cover(self.img(fondo_ruta),
-                           zoom=fondo_esc.get("zoom", 1.02) + 0.07 * p,
-                           shift=fondo_esc.get("shift", 0) + round(26 * math.sin(p * math.pi)))
+                           zoom=(fondo_esc.get("zoom", 1.02)
+                                 + (mov.get("camara_zoom", 1.0) - 1.0)
+                                 + (mov.get("whip_zoom", 1.0) - 1.0) * 0.5),
+                           shift=fondo_esc.get("shift", 0)
+                           + round(mov.get("parallax_px", {}).get("fondo", 0)))
             # fondo VIVIDO base Urraca: textura y detalle conservados,
             # sin blur, sin oscurecer, saturado, luz calida
             f = ImageEnhance.Brightness(f).enhance(1.0)
@@ -722,6 +739,17 @@ class Render:
             self.fondo_cache["vineta"] = Image.eval(vig.filter(ImageFilter.GaussianBlur(180)),
                                                     lambda v: 255 - v)
         canvas.paste(Image.new("RGBA", (W, H), (0, 0, 0, 45)), (0, 0), self.fondo_cache["vineta"])
+        if "atmosfera" in mov:  # M9 luz/brasas sin tapar caras
+            atm = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            da = ImageDraw.Draw(atm)
+            lx = mov["atmosfera"]["luz_x"]
+            da.polygon([(lx, 0), (lx + 420, 0), (lx + 120, H), (lx - 300, H)],
+                       fill=(255, 190, 120, 26))
+            for i in range(mov["atmosfera"]["particulas"]):
+                bx = (i * 173 + round(t * (18 + i % 37))) % W
+                by = H - ((i * 211 + round(t * (30 + i % 50))) % H)
+                da.ellipse((bx, by, bx + 4, by + 4), fill=(255, 170, 90, 95))
+            canvas.alpha_composite(atm.filter(ImageFilter.GaussianBlur(6)))
         gloria_frame = []
         for actor in e["actores"]:
             # lugar/objeto solo actuan en escenas donde fueron llamados
@@ -771,6 +799,7 @@ class Render:
                            "personajes": personajes_frame,
                            "objetos": objetos_frame,
                            "gloria": gloria_frame,
+                           "movimientos": mov,
                            "fondo": fondo_ruta, "titulo": None})
         tit = next((a["titulo"] for a in e["actores"] if a["tipo"] == "titulo"), None)
         if tit:
@@ -862,7 +891,11 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
     informe_tecnico = qa_tecnico.evaluar_mp4(salida, scene_boundaries=limites_escena)
     (base / "qa-tecnico.json").write_text(
         json.dumps(informe_tecnico, indent=2, ensure_ascii=False), encoding="utf-8")
-    return {"ok": qa_post["veredicto"] == "ORO" and informe_tecnico["ok"], "salida": str(salida),
+    qa_mov = movimientos.qa_ejecucion(plan_visual, r.trace)
+    (base / "qa-movimientos.json").write_text(
+        json.dumps(qa_mov, indent=2, ensure_ascii=False), encoding="utf-8")
+    return {"ok": qa_post["veredicto"] == "ORO" and informe_tecnico["ok"]
+            and qa_mov["ok"], "qa_movimientos": qa_mov, "salida": str(salida),
             "bytes": salida.stat().st_size, "frames": total,
             "qa_notas": [n["nota"] for n in notas], "puerta_qa": puerta,
             "hook_frame0": hook, "sincronizacion_fuente": sincronizacion["fuente"],

@@ -15,6 +15,7 @@ import json, pathlib
 import motor as motor_v6
 import timestamps_palabra as tp
 import oleo_estricto
+import movimientos
 
 PIERDE = ["entrega", "llora", "exilio", "muere", "cercada", "hambrienta",
           "sin salida", "derrota", "pierde", "encierran", "prision"]
@@ -135,8 +136,13 @@ def plan(guion: str, inventory: dict) -> dict:
                              "funcion": "profundidad sin distraer"}],
             "evolucion_protagonista": {"escala": round(escala_prota, 3),
                                        "descripcion": evolucion},
+            "movimientos": movimientos.seleccionar(
+                idx, len(bloques), bloque["voz"], bloque["llamadas"], sem),
             "cierre_payoff": idx == len(bloques) - 1})
     errores = [s["error"] for s in sin_llama]
+    for esc in escenas:
+        errores += [f"escena {esc['escena']}: {e}" for e in
+                    movimientos.validar_seleccion(esc["movimientos"])]
     return {"version": "2.0.0-semantico", "escenas": escenas,
             "entidades_sin_llama": sin_llama,
             "errores": errores, "bloqueos": list(errores),

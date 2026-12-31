@@ -107,3 +107,9 @@ no merge a `main`, no publicar. No se autoriza paso a VM ni mejora 2.
 - repeticion: misma obra fuente y retrato base sin variantes.
 - CI: suite completa discover, paths *.py.
 - Suite local: 177 tests OK (skipped=1 justificado).
+
+## M1-M12 (31 dic 2026)
+- movimientos.py + test_movimientos.py (16 pruebas: seleccion/no activacion/ejecucion/v03/QA).
+- director_visual.plan incluye movimientos por escena con motivo narrativo.
+- render consume parametros_frame en frame/personaje/objeto/fondo/atmosfera; trazabilidad registra movimientos; qa-movimientos.json puerta.
+- Suite local: 193 tests OK (skipped=1 justificado boabdil-v04).
