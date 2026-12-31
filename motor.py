@@ -443,8 +443,10 @@ def _layout_characters(
     if len(characters) == 1:
         plan = [(1344, 540, 620, 1.0, "centro")]
     elif len(characters) == 2:
-        plan = [(1248, 280, 500, 1.0, "izquierda"),
-                (1152, 815, 470, 1.0, "derecha")]
+        # dos personajes 55-60% alto cada uno (v03): cap ancho no
+        # debe achicar protagonista ancha a 49% (defecto Urraca M1M12)
+        plan = [(1248, 300, 600, 1.0, "izquierda"),
+                (1040, 855, 470, 1.0, "derecha")]
     else:
         hay_busto = any(a["pos"]["ancho"] / max(1, a["pos"]["alto"]) > 0.75
                         for a in characters)

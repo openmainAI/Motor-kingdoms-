@@ -45,6 +45,8 @@ class EvidenciaBusquedaTests(unittest.TestCase):
             "nombre": "Boabdil",
             "busqueda": {"evidencia": [{
                 "proveedor": "Met", "ronda": 1, "consulta": "Boabdil",
+                "resultado": "ok", "error": None},
+               {"proveedor": "Met", "ronda": 2, "consulta": "Boabdil museum",
                 "resultado": "ok", "error": None}]}}}}
         self.assertEqual(preparador.validar_evidencia_busqueda(inv), [])
         inv2 = {"resources": {"aixa": {

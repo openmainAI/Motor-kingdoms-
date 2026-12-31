@@ -78,7 +78,13 @@ def _errores_misma_obra(inventory: dict) -> list[str]:
             por_obra.setdefault(obra, []).append(res.get("nombre", clave))
     for obra, nombres in por_obra.items():
         if len(nombres) > 1:
-            errores.append(f"misma obra fuente para {nombres}: {obra}")
+            # Detalle declarado de objeto (escudo/corona recortados de
+            # la obra del personaje) es detalle narrativo, no dos
+            # identidades con la misma obra. Sin declarar, bloquea.
+            detalle = [n for n in nombres
+                       if recursos.get(n, {}).get("detalle_de_obra")]
+            if len(detalle) < len(nombres) - 1:
+                errores.append(f"misma obra fuente para {nombres}: {obra}")
     # Misma obra en variantes de escenas distintas
     for clave, res in recursos.items():
         nombre = res.get("nombre", clave)

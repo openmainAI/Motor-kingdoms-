@@ -113,3 +113,4 @@ no merge a `main`, no publicar. No se autoriza paso a VM ni mejora 2.
 - director_visual.plan incluye movimientos por escena con motivo narrativo.
 - render consume parametros_frame en frame/personaje/objeto/fondo/atmosfera; trazabilidad registra movimientos; qa-movimientos.json puerta.
 - Suite local: 193 tests OK (skipped=1 justificado boabdil-v04).
+- Adquisicion Urraca v01: asset_candidates sha256 134b0eaf1b3a0d0bec27a632640379c6f21ee77a38210d858f3594a5c587f063, contacto 3f6e3c06948eb110b4b6433b02a10444b64b5454a4e1975a0672cbff937d1777, 0 aprobados, no COMPLETE/render, main intacta.

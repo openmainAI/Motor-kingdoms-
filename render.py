@@ -32,7 +32,7 @@ FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
 ORIGENES_GENERADOS = {"flow_declarado", "hf_declarado"}
 
 
-GLORIA_ANCHO = 1020  # 94% de 1080, >76% (821px) gloria monumental v08
+GLORIA_ANCHO = 1280  # 94% de 1080, >76% (821px) gloria monumental v08
 GLORIA_MIN_PX = 821
 
 
@@ -353,7 +353,8 @@ class Render:
         """Gloria ciudad/fortaleza como castillos Urraca: piedra definida,
         torres legibles, baja saturacion naranja, recupera detalle."""
         a = im.getchannel("A"); rgb = im.convert("RGB")
-        rgb = ImageEnhance.Color(rgb).enhance(0.68)
+        rgb = ImageEnhance.Color(rgb).enhance(1.25)
+        rgb = Image.blend(rgb, Image.new("RGB", rgb.size, (214, 150, 80)), 0.18)
         rgb = ImageEnhance.Contrast(rgb).enhance(1.14)
         rgb = ImageEnhance.Sharpness(rgb).enhance(1.9)
         rgb = ImageEnhance.Brightness(rgb).enhance(1.04)
@@ -410,8 +411,8 @@ class Render:
         entrada_sync = self.entradas.get((escena_idx, nombre))
         # Protagonista tambien entra al nombrarlo; unica excepcion
         # hook frame 0 escena 0, presente desde t=0 base Urraca.
-        if actor.get("rol") == "protagonista" and escena_idx == 0:
-            offset = 0.0
+        if actor.get("rol") == "protagonista":
+            offset = 0.0  # continuidad: protagonista nunca desaparece
         else:
             offset = max(0.0, (entrada_sync if entrada_sync is not None
                                else inicio) - inicio)
@@ -426,6 +427,7 @@ class Render:
             -(((inicio + t_local) % 6.0) - 0.4) ** 2 / 0.10))
         alto = round(alto_base * (0.84 + 0.16 * entrada) * punch * rehook
                      * (1 + 0.011 * math.sin(t_local * 2.6)))  # bob: nada quieto >1.2s
+        alto = min(alto, 1400)  # composicion: cabeza bajo titulo, sin zoom roto
         clave = (nombre, ruta_var, round(alto / 8) * 8)
         if clave not in self.resize_cache:
             self.resize_cache[clave] = im.resize(
@@ -466,6 +468,7 @@ class Render:
             except Exception:
                 clase = "medio_cuerpo"
             self.cache[("clase", nombre, ruta_var)] = clase
+        cx = min(max(cx, r.width / 2 - 30), W - r.width / 2 + 30)
         pies = (1980 if clase == "busto" else 1710) + round(7 * math.sin(t_local * 1.9))
         clave_s = ("sombra", nombre, ruta_var, r.size)
         if clave_s not in self.cache:
@@ -515,10 +518,11 @@ class Render:
         if ("gloria", ruta) in self.cache:
             im = self.cache[("gloria", ruta)]
             ancho = GLORIA_ANCHO
-            alto = min(round(im.height * ancho / im.width), 1180)
+            alto = min(round(im.height * ancho / im.width), 1500)
             ancho = round(im.width * alto / im.height)
             entrada_sync = self.entradas.get((escena_idx, actor["nombre"]))
-            offset = max(0.0, (entrada_sync if entrada_sync is not None else inicio) - inicio)
+            offset = 0.0 if escena_idx == 0 else max(
+                0.0, (entrada_sync if entrada_sync is not None else inicio) - inicio)
             entrada = self.spring((t_local - offset) / 0.55) if t_local >= offset else 0
             if entrada == 0:
                 return
@@ -554,10 +558,11 @@ class Render:
             im = im.crop(bbox)
         self.cache[("gloria", ruta)] = im
         ancho = GLORIA_ANCHO
-        alto = min(round(im.height * ancho / im.width), 1180)
+        alto = min(round(im.height * ancho / im.width), 1500)
         ancho = round(im.width * alto / im.height)
         entrada_sync = self.entradas.get((escena_idx, actor["nombre"]))
-        offset = max(0.0, (entrada_sync if entrada_sync is not None else inicio) - inicio)
+        offset = 0.0 if escena_idx == 0 else max(
+            0.0, (entrada_sync if entrada_sync is not None else inicio) - inicio)
         if t_local < offset:
             return
         entrada = self.spring((t_local - offset) / 0.7)
@@ -601,7 +606,7 @@ class Render:
             alto_base = min(alto_base, ESCUDO_ALTO_MAX)
         cx0 = cfg.get("cx", 795 if actor["pos"]["zona"] != "izquierda" else 285)
         estado = self.estado_actor(actor, inicio + t_local)
-        if estado:
+        if estado and not cfg.get("cx"):  # cfg director manda posicion
             cx0 += max(-120, min(120, estado["x"] - actor["pos"]["x"]))
         cy0 = cfg.get("cy", 1040) + round(9 * math.sin(t_local * 1.7))
         # Garantia rostro libre en TODO frame: recolocar lateral/
@@ -622,7 +627,7 @@ class Render:
             caja_cand = {"x": cx0 - candidato_r.width // 2,
                          "y": cy0 - candidato_r.height // 2,
                          "ancho": candidato_r.width, "alto": candidato_r.height}
-            clave_rec = (nombre, clave[2], round(cx0 / 20), round(cy0 / 20),
+            clave_rec = (nombre, clave[2], caja_cand["x"], caja_cand["y"],
                          tuple((round(c["x"] / 20), round(c["y"] / 20),
                                 round(c["ancho"] / 20), round(c["alto"] / 20))
                                for c in (cajas_personaje or [])))

@@ -45,11 +45,15 @@ def evaluar_escena(actores: list[dict], titulo_caja: dict | None = None) -> dict
         return {"nota": 0, "veredicto": "BLOQUEADO", "errores": ["sin actores"], "avisos": []}
     prota = actores[0]
     pct = prota["caja"]["alto"] / ALTO_LIENZO
-    if not 0.60 <= pct <= 0.80:
-        errores.append(f"protagonista {pct:.0%} del alto, fuera de 65-75% (tolerancia 60-80)")
+    # v03: solo 65-75%; con rival 55-60% cada uno
+    lo, hi, ideal = ((0.52, 0.65, (0.55, 0.60)) if len(actores) >= 2
+                     else (0.60, 0.80, (0.65, 0.75)))
+    if not lo <= pct <= hi:
+        errores.append(f"protagonista {pct:.0%} del alto, fuera de "
+                       f"{ideal[0]:.0%}-{ideal[1]:.0%} (tolerancia {lo:.0%}-{hi:.0%})")
         nota -= 25
-    elif not 0.65 <= pct <= 0.75:
-        avisos.append(f"protagonista {pct:.0%} del alto, ideal 65-75%")
+    elif not ideal[0] <= pct <= ideal[1]:
+        avisos.append(f"protagonista {pct:.0%} del alto, ideal {ideal[0]:.0%}-{ideal[1]:.0%}")
         nota -= 5
     for i in range(len(actores)):
         for j in range(i + 1, len(actores)):

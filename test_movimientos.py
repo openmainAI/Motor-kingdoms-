@@ -135,3 +135,25 @@ class TestQA(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestDetalleObra(unittest.TestCase):
+    def test_detalle_objeto_declarado_no_es_repeticion(self):
+        import repeticion
+        inv = {"resources": {
+            "Urraca": {"nombre": "Urraca", "tipo": "personaje",
+                       "source_url": "obra1", "escenas": [0]},
+            "Escudo": {"nombre": "Escudo", "tipo": "objeto",
+                       "source_url": "obra1", "detalle_de_obra": True}}}
+        self.assertEqual(repeticion.errores_repeticion(inv), [])
+        inv["resources"]["Escudo"].pop("detalle_de_obra")
+        self.assertTrue(repeticion.errores_repeticion(inv))
+
+class TestDosPersonajes(unittest.TestCase):
+    def test_qa_dos_personajes_55_60(self):
+        import qa_visual
+        actores = [{"nombre": "U", "caja": {"x": 0, "y": 700, "ancho": 560, "alto": 1100}},
+                   {"nombre": "R", "caja": {"x": 560, "y": 730, "ancho": 520, "alto": 1070}}]
+        r = qa_visual.evaluar_escena(actores)
+        self.assertGreaterEqual(r["nota"], 90, r)
+        actores[0]["caja"]["alto"] = 940  # 49% defecto Urraca
+        self.assertLess(qa_visual.evaluar_escena(actores)["nota"], 85)

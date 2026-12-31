@@ -432,6 +432,12 @@ def build_asset_plan(script_text: str) -> dict[str, Any]:
         "malaga": "Malaga Spain castle painting",
         "zagal": "El Zagal Muhammad XIII portrait painting",
         "batallador": "Alfonso the Battler portrait painting",
+        "alfonso-vi": "Alfonso VI of Leon portrait painting",
+        "alfonso-vii": "Alfonso VII of Leon portrait painting",
+        "galicia": "Galicia Spain medieval castle painting",
+        "escudo": "coat of arms Leon Castile medieval shield painting",
+        "corona": "medieval crown Spain museum gold crown",
+        "bandera": "medieval banner Leon Castile standard painting",
     }
     for item in resources.values():
         voice_context = " ".join(dict.fromkeys(scene["voz"] for scene in item["escenas"]))[:180]
@@ -520,7 +526,8 @@ IDENTIDAD_EXACTA = {
     "gelmirez": (["gelmirez", "diego gelmirez", "xelmirez"], []),
     "santiago": (["santiago de compostela", "santiago apostol",
                   "saint james the greater", "compostela"],
-                 ["santiago de chile", "santiago de cuba"]),
+                 ["santiago de chile", "santiago de cuba", "antolinez",
+                  "aartsbisschop", "archbishop of santiago"]),
     "lucena": (["lucena"], []),
     "ronda": (["ronda spain", "ronda malaga", "ronda andalusia",
                "ronda, spain", "puente nuevo ronda"], ["ronda rousey"]),
@@ -528,6 +535,11 @@ IDENTIDAD_EXACTA = {
     "zagal": (["zagal", "muhammad xiii", "mohamed xiii"], []),
     "batallador": (["batallador", "alfonso the battler",
                     "alfonso i of aragon", "alfonso i de aragon"], []),
+    "alfonso-vi": (["alfonso vi", "alfonso 6"], ["alfonso vii", "alfonso viii", "alfonso x", "portugal", "vintems", "reis", "coin"]),
+    "alfonso-vii": (["alfonso vii", "alfonso 7"], ["alfonso vi ", "alfonso viii", "alfonso x"]),
+    "galicia": (["galicia", "galicia spain", "santiago de compostela"], [".pdf"]),
+    "escudo": (["escudo", "shield", "coat of arms", "arms of leon", "arms of castile"], ["cup", "saucer", "cholula", "porcelain", "plate"]),
+    "corona": (["corona", "crown"], ["corona virus", "crown cap", "egypt", "horus", "half crown", "coin", "falcon"]),
 }
 
 # Sinonimos de objeto generico: identidad del objeto, no cualquier obra.
@@ -598,6 +610,7 @@ def search_candidates(
         folder.mkdir(parents=True, exist_ok=True)
         seen: set[str] = set()
         candidates: list[dict[str, Any]] = []
+        descartados: list[dict[str, Any]] = []
         image_paths: list[Path] = []
         queries = [item["consulta"], item["consulta"] + " museum public domain"]
         # Evidencia por recurso: cada llamada proveedor/ronda/consulta/
@@ -656,13 +669,25 @@ def search_candidates(
                 accepted_in_provider = 0
                 descartados_identidad = 0
                 for candidate in found:
-                    if candidate.candidate_id in seen or not license_allowed(candidate.license_name):
+                    def _descartar(motivo):
+                        rec = asdict(candidate)
+                        rec.update({"ronda": round_number, "estado": "descartado",
+                                    "motivo_descarte": motivo,
+                                    "identidad_ok": identidad_ok(item["id"], candidate.title)})
+                        descartados.append(rec)
+                    if candidate.candidate_id in seen:
+                        _descartar("duplicado ya registrado en ronda/proveedor anterior")
+                        continue
+                    if not license_allowed(candidate.license_name):
+                        _descartar(f"licencia no autorizada: {candidate.license_name or 'sin licencia'}")
                         continue
                     if not identidad_ok(item["id"], candidate.title):
                         descartados_identidad += 1
+                        _descartar("identidad: titulo no nombra al recurso exacto")
                         global_errors.append(f"{item['nombre']} / {candidate.candidate_id}: descartado por identidad, titulo no nombra al recurso: {candidate.title[:80]}")
                         continue
                     if not candidate.page_url or not candidate.image_url:
+                        _descartar("sin URL de origen o de imagen verificable")
                         continue
                     seen.add(candidate.candidate_id)
                     try:
@@ -674,6 +699,7 @@ def search_candidates(
                         except Exception:
                             _quemado = []
                         if _quemado:
+                            _descartar(f"sha quemado en {_quemado}, no se repite")
                             global_errors.append(f"{item['nombre']} / {candidate.candidate_id}: sha quemado en {_quemado}, no se repite")
                             continue
                         image_format, width, height, verified_mime = _image_info(payload)
@@ -687,6 +713,8 @@ def search_candidates(
                             "mime_real": verified_mime, "mime_respuesta": response_mime,
                             "formato": image_format, "width_real": width, "height_real": height,
                             "descargado": True, "estado": "candidato_descargado",
+                            "identidad_ok": True,
+                            "motivo_aceptacion": "identidad exacta en titulo, licencia autorizada, descarga y SHA verificados; pendiente QA visual Muse 8+",
                         })
                         candidates.append(record)
                         image_paths.append(local_path)
@@ -694,6 +722,7 @@ def search_candidates(
                         if accepted_in_provider >= candidates_per_round:
                             break
                     except Exception as error:
+                        _descartar(f"descarga/verificacion fallida: {error}")
                         global_errors.append(f"{item['nombre']} / {candidate.candidate_id}: {error}")
                         if "429" in str(error):
                             global_errors.append(f"{item['nombre']} / {provider.name}: detenido por HTTP 429")
@@ -710,6 +739,7 @@ def search_candidates(
         _contact_sheet(image_paths, sheet)
         resource_records[item["id"]] = {
             "recurso": item, "candidatos": candidates,
+            "descartados": descartados,
             "evidencia_busqueda": evidencia,
             "busqueda": {"evidencia": evidencia, "rondas": rounds,
                          "proveedores": [p.name for p in providers]},
@@ -724,6 +754,12 @@ def search_candidates(
         "version": VERSION, "estado": "CANDIDATOS_LISTOS" if all(x["candidatos"] for x in resource_records.values()) else "BLOQUEADO",
         "output_root": str(root), "recursos": resource_records, "errores": global_errors,
         "rondas_ejecutadas": rounds, "fuentes": [provider.name for provider in providers],
+        "proveedores_no_disponibles": [
+            {"proveedor": "Europeana", "motivo": "sin clave en env de VM, no llamado"},
+            {"proveedor": "Harvard Art Museums", "motivo": "sin clave en env de VM, no llamado"},
+            {"proveedor": "Prado/Congreso/ayuntamientos/San Fernando/Google Arts",
+             "motivo": "sin API ni allowlist de descarga en preparador; solo via Commons cuando la obra esta alli"},
+        ],
     }
     manifest_path = root / "asset_candidates.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -832,6 +868,13 @@ def validar_evidencia_busqueda(datos, base=None) -> list[str]:
                 "(asset_candidates) ni fallback Flow/HF declarado; "
                 "inventario manual COMPLETE bloqueado")
             continue
+        rondas_evidencia = {l.get("ronda") for l in evidencia
+                            if isinstance(l, dict)}
+        if not {1, 2}.issubset(rondas_evidencia) and not _fallback_declarado(rec):
+            errores.append(
+                f"{nombre}: busqueda exige minimo 2 rondas por proveedor "
+                f"o bloqueo justificado; rondas en evidencia: "
+                f"{sorted(r for r in rondas_evidencia if r is not None)}")
         for llamada in evidencia:
             if not isinstance(llamada, dict) or not (
                     (llamada.get("proveedor") or llamada.get("provider"))
@@ -1114,12 +1157,9 @@ def approve_inventory(review_path: str | Path, qa_path: str | Path) -> dict[str,
         errors.append("preparación previa no está LISTO_PARA_QA")
     # Con manifest ref o campo busqueda, la evidencia es obligatoria:
     # sin llamadas proveedor/ronda/consulta/resultado no hay COMPLETE.
-    if any(review.get(c) for c in ("asset_candidates", "manifest_ref",
-                                    "manifest", "asset_candidates_ref")) \
-            or any(isinstance(r, dict) and (r.get("busqueda")
-                                            or r.get("evidencia_busqueda"))
-                   for r in review.get("recursos", {}).values()):
-        errors += validar_evidencia_busqueda(review, base=root)
+    # Adquisicion obligatoria: sin evidencia 2 rondas no hay COMPLETE,
+    # aunque el inventario venga manual sin manifest.
+    errors += validar_evidencia_busqueda(review, base=root)
 
     for key, record in review.get("recursos", {}).items():
         result = qa_resources.get(key)
@@ -1129,6 +1169,11 @@ def approve_inventory(review_path: str | Path, qa_path: str | Path) -> dict[str,
         source_score = record.get("qa_template", {}).get("source_score")
         if not isinstance(source_score, (int, float)) or source_score < 8 or source_score > 10:
             errors.append(f"{record['recurso']['nombre']}: QA de fuente debe ser 8–10/10")
+        _cand_titulo = norm(record.get("candidate", {}).get("title", ""))
+        if record["recurso"].get("tipo") == "personaje" and any(
+                t in _cand_titulo for t in ("escudo", "shield", "coat of arms")) \
+                and norm(record["recurso"]["nombre"]) not in _cand_titulo:
+            errors.append(f"{record['recurso']['nombre']}: prohibido sustituir personaje historico por escudo/objeto")
         if not license_allowed(record.get("candidate", {}).get("license_name", "")):
             errors.append(f"{record['recurso']['nombre']}: licencia no autorizada en aprobación final")
         errors += oleo_estricto.validar_recurso(

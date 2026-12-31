@@ -196,7 +196,7 @@ class PreparadorTests(unittest.TestCase):
         out = self.root / "out"
         manifest = preparador.search_candidates(
             self.script, out, providers=[self.provider],
-            downloader=lambda url: (self.payload, "image/png"), rounds=1,
+            downloader=lambda url: (self.payload, "image/png"), rounds=2,
         )
         return out, manifest
 

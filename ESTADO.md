@@ -90,3 +90,4 @@ visto de Alejandro no se publica.
 - Fondo Kingdoms: Google Flow escenario vacio oleo sin personajes, puerta en oleo_estricto.
 - Correcciones editoriales aplicadas en motor-v6: búsqueda obligatoria/evidencia, LLAMA, sin óvalo/fondo retrato, QA editorial, recorte, repetición obra. Suite 177 OK skipped=1.
 - Biblioteca M1-M12 implementada: movimientos.py catalogo seleccion por acontecimiento, director plan-visual movimientos con motivo, render consume parametros (camara/parallax/punch/pulso/whip/atmosfera/rehook) y qa_ejecucion bloquea no ejecutado/rostro cortado/encime. v03 autoridad, v9 no reactivado. Suite 193 OK skipped=1.
+- Adquisicion obligatoria M1-M12: preparador 2 rondas, descartados con motivo, identidad contexto, anti-sustitucion personaje-escudo. Busqueda real Urraca 11 recursos x 6 proveedores x 2 rondas: 15 candidatos, 0 aprobados QA, inventario BLOQUEADO, fallback Flow/HF declarado. Evidencia producciones/urraca-adquisicion-v01 en VM.
