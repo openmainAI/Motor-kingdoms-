@@ -1,6 +1,6 @@
 """Regresion de la puerta tecnica con MP4 sinteticos reales (ffmpeg/ffprobe)."""
 from __future__ import annotations
-import pathlib, shutil, subprocess, tempfile, unittest
+import hashlib, pathlib, shutil, subprocess, tempfile, time, unittest
 import qa_tecnico
 
 FFMPEG, FFPROBE = shutil.which("ffmpeg"), shutil.which("ffprobe")
@@ -104,6 +104,52 @@ class QATecnicoMp4Tests(unittest.TestCase):
         report = qa_tecnico.evaluar_mp4(self.build("no-audio", audio=False))
         self.assertFalse(report["ok"])
         self.assertTrue(any("sin stream de audio" in x for x in report["blockers"]))
+
+
+    def test_claroscuro_sombras_profundas_no_es_negro(self):
+        clip = self.build("claroscuro", "eq=brightness=-0.62:contrast=1.25:saturation=0.7")
+        report = qa_tecnico.evaluar_mp4(clip)
+        self.assertFalse(report["video"]["black_runs"], report["video"])
+
+    def test_sin_audio_diagnostico_lufs_true_peak(self):
+        report = qa_tecnico.evaluar_mp4(self.build("no-audio-diag", audio=False))
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("sin stream de audio" in x and "LUFS" in x and "true peak" in x for x in report["blockers"]))
+
+    def test_ffmpeg_ausente_bloqueo_especifico(self):
+        report = qa_tecnico.evaluar_mp4(self.build("clean-ffmpeg"), ffmpeg_bin="/no/existe/ffmpeg")
+        self.assertFalse(report["ok"])
+        self.assertTrue(any(x.startswith("ffmpeg no encontrado") for x in report["blockers"]))
+        self.assertFalse(any(x.startswith("ffprobe") for x in report["blockers"]))
+
+    def test_ffprobe_ausente_bloqueo_especifico(self):
+        report = qa_tecnico.evaluar_mp4(self.build("clean-ffprobe"), ffprobe_bin="/no/existe/ffprobe")
+        self.assertFalse(report["ok"])
+        self.assertTrue(any(x.startswith("ffprobe no encontrado") for x in report["blockers"]))
+        self.assertFalse(any(x.startswith("ffmpeg") for x in report["blockers"]))
+
+    def test_timeout_escala_y_tiene_techo(self):
+        cfg = dict(qa_tecnico.CONFIG)
+        corto = qa_tecnico._presupuesto_timeout({"duration_s": 30, "width_px": 1080, "height_px": 1920, "fps": 30}, cfg)
+        largo = qa_tecnico._presupuesto_timeout({"duration_s": 300, "width_px": 3840, "height_px": 2160, "fps": 60}, cfg)
+        enorme = qa_tecnico._presupuesto_timeout({"duration_s": 100000, "width_px": 7680, "height_px": 4320, "fps": 120}, cfg)
+        self.assertLess(corto, largo); self.assertEqual(enorme, cfg["timeout_max_s"])
+        self.assertGreaterEqual(corto, cfg["timeout_min_s"])
+
+    def test_lectura_popen_timeout_termina(self):
+        proc = subprocess.Popen(["python3", "-c", "import time; time.sleep(30)"], stdout=subprocess.PIPE)
+        inicio = time.monotonic()
+        with self.assertRaises(qa_tecnico.TechnicalQAError):
+            qa_tecnico._read_exact(proc.stdout, 10, inicio + 0.5)
+        proc.kill(); proc.wait(timeout=5)
+        self.assertLess(time.monotonic() - inicio, 5)
+
+    def test_limpio_conserva_fuente(self):
+        clip = self.build("clean-hash")
+        antes = hashlib.sha256(clip.read_bytes()).hexdigest()
+        report = qa_tecnico.evaluar_mp4(clip)
+        self.assertTrue(report["ok"], report["blockers"])
+        self.assertEqual(antes, hashlib.sha256(clip.read_bytes()).hexdigest())
 
     def test_configuracion_desconocida_bloquea(self):
         clip = self.build("bad-config")
