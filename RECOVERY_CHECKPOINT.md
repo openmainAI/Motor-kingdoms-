@@ -78,7 +78,13 @@ no merge a `main`, no publicar. No se autoriza paso a VM ni mejora 2.
   Popen select+deadline kill.
 - Commits qa 006ef9ff73620dc4815ae037c4988c0c92b89a68 tests fb8029e373509b93069472f05967d4c0089d9fc7.
 - QA 22/22, suite motor 152/152.
-- CI https://github.com/openmainAI/Motor-kingdoms-/actions/runs/52883831632
+- CI run #2 (commit qa 006ef9f, tests aun 15): PASS
+  https://github.com/openmainAI/Motor-kingdoms-/actions/runs/52883831632
+- CI run #3 final (commit tests fb8029e, 22 tests en motor-v6):
+  https://github.com/openmainAI/Motor-kingdoms-/actions/runs/52883843013
+  Workflow QA tecnico MP4 Kingdoms, job qa-tecnico, 35 s.
+- HEAD checkpoint ed46e68 solo docs: workflow paths no incluye
+  RECOVERY_CHECKPOINT.md, por eso no dispara run nuevo.
 - Re-auditoría OpenCode Redmi: APPROVE 22/22 hashes idénticos.
 - main intacta 1e6f4452af9cd35cc5482686d2b47befe28f220f.
 - Aprobación ejecutiva pendiente. No mejora 2.
