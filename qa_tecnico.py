@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Puerta tecnica de MP4: video decodificado + loudness/true peak. No modifica fuente."""
 from __future__ import annotations
-import json, math, pathlib, re, shutil, subprocess, tempfile
+import json, math, os, pathlib, re, select, shutil, subprocess, tempfile, time
 from typing import BinaryIO
 
 CONFIG = {
@@ -15,6 +15,7 @@ CONFIG = {
     "scene_boundary_tolerance_s": 0.20,
     "loudness_min_lufs": -19.0, "loudness_max_lufs": -14.0,
     "true_peak_max_dbtp": -1.0, "subprocess_timeout_s": 300,
+    "timeout_min_s": 60, "timeout_max_s": 1800, "black_mean_luma_max": 20,
     "max_reported_events_per_kind": 50,
 }
 
@@ -60,10 +61,24 @@ def _probe(path, ffprobe, timeout):
             "audio_sample_rate_hz": int(a.get("sample_rate") or 0) if a else None,
             "audio_channels": int(a.get("channels") or 0) if a else None}
 
-def _read_exact(stream: BinaryIO, size: int) -> bytes:
+def _presupuesto_timeout(media, cfg):
+    """Segundos segun duracion, resolucion y FPS, con piso y techo."""
+    megapixeles = media["width_px"] * media["height_px"] / 1_000_000
+    factor_res = max(1.0, megapixeles / 2.0)
+    factor_fps = max(1.0, media["fps"] / 30.0)
+    bruto = 30 + media["duration_s"] * 2.0 * factor_res * factor_fps
+    return int(min(float(cfg["timeout_max_s"]), max(float(cfg["timeout_min_s"]), bruto)))
+
+def _read_exact(stream: BinaryIO, size: int, deadline=None) -> bytes:
     chunks, remaining = [], size
+    fd = stream.fileno()
     while remaining:
-        part = stream.read(remaining)
+        if deadline is not None:
+            resta = deadline - time.monotonic()
+            if resta <= 0: raise TechnicalQAError("Tiempo agotado leyendo frames de ffmpeg (Popen)")
+            listos, _, _ = select.select([fd], [], [], resta)
+            if not listos: raise TechnicalQAError("Tiempo agotado leyendo frames de ffmpeg (Popen)")
+        part = os.read(fd, remaining)
         if not part: break
         chunks.append(part); remaining -= len(part)
     return b"".join(chunks)
@@ -82,7 +97,7 @@ def _finish_run(events, start, count, fps, tolerance, detail=None):
         if detail: item.update(detail)
         events.append(item)
 
-def _analyze_video(path, media, ffmpeg, cfg, scene_boundaries=()):
+def _analyze_video(path, media, ffmpeg, cfg, scene_boundaries=(), timeout=None):
     fps, width = min(max(round(media["fps"]), 8), int(cfg["sample_fps"])), int(cfg["sample_width_px"])
     height = max(2, round(width * media["height_px"] / media["width_px"] / 2) * 2)
     frame_size = width * height
@@ -100,13 +115,15 @@ def _analyze_video(path, media, ffmpeg, cfg, scene_boundaries=()):
     with tempfile.TemporaryFile() as errfile:
         try: proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errfile)
         except FileNotFoundError as exc: raise TechnicalQAError(f"No se encontro ejecutable: {ffmpeg}") from exc
+        deadline = time.monotonic() + (timeout or int(cfg["subprocess_timeout_s"]))
         try:
             while True:
-                frame = _read_exact(proc.stdout, frame_size)
+                frame = _read_exact(proc.stdout, frame_size, deadline)
                 if not frame: break
                 if len(frame) != frame_size: raise TechnicalQAError("ffmpeg produjo un frame raw incompleto")
                 idx = decoded; decoded += 1
-                is_black = _ratio(frame, int(cfg["black_luma_max"]), True) >= float(cfg["extreme_pixel_ratio"])
+                is_black = (_ratio(frame, int(cfg["black_luma_max"]), True) >= float(cfg["extreme_pixel_ratio"])
+                            and sum(frame) / len(frame) <= float(cfg["black_mean_luma_max"]))
                 is_white = _ratio(frame, int(cfg["white_luma_min"]), False) >= float(cfg["extreme_pixel_ratio"])
                 if is_black:
                     if black_start is None: black_start = idx
@@ -158,8 +175,8 @@ def _analyze_video(path, media, ffmpeg, cfg, scene_boundaries=()):
                     if len(delta_history) > 2: delta_history.pop(0)
                 older, previous = previous, frame
             proc.stdout.close()
-            rc = proc.wait(timeout=int(cfg["subprocess_timeout_s"]))
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            rc = proc.wait(timeout=max(1, deadline - time.monotonic()))
+        except (OSError, subprocess.TimeoutExpired, TechnicalQAError) as exc:
             proc.kill(); proc.wait()
             raise TechnicalQAError(f"Fallo/timeout decodificando video: {exc}") from exc
         finally:
@@ -176,11 +193,11 @@ def _analyze_video(path, media, ffmpeg, cfg, scene_boundaries=()):
             "abrupt_jumps": abrupt}
 
 
-def _analyze_audio(path, ffmpeg, cfg):
+def _analyze_audio(path, ffmpeg, cfg, timeout=None):
     # loudnorm en modo analisis; no normaliza ni escribe sobre el MP4.
     cmd = [ffmpeg, "-hide_banner", "-nostats", "-i", str(path), "-vn",
            "-af", "loudnorm=I=-16:TP=-1.0:LRA=11:print_format=json", "-f", "null", "-"]
-    r = _run(cmd, int(cfg["subprocess_timeout_s"]))
+    r = _run(cmd, timeout or int(cfg["subprocess_timeout_s"]))
     if r.returncode: raise TechnicalQAError("No se pudo medir loudness: " + r.stderr.strip()[-1000:])
     matches = re.findall(r'\{[^{}]*"input_i"[^{}]*\}', r.stderr, re.DOTALL)
     if not matches: raise TechnicalQAError("ffmpeg no devolvio medicion EBU R128/true peak")
@@ -215,18 +232,24 @@ def evaluar_mp4(mp4, *, ffmpeg_bin=None, ffprobe_bin=None, overrides=None, scene
     if not path.is_file() or path.stat().st_size <= 0:
         return {"ok": False, "veredicto": "BLOQUEADO",
                 "blockers": [f"MP4 inexistente o vacio: {path}"], "configuration": cfg}
-    ffmpeg, ffprobe = ffmpeg_bin or shutil.which("ffmpeg"), ffprobe_bin or shutil.which("ffprobe")
-    if not ffmpeg or not ffprobe:
+    ffmpeg = shutil.which(ffmpeg_bin) if ffmpeg_bin else shutil.which("ffmpeg")
+    ffprobe = shutil.which(ffprobe_bin) if ffprobe_bin else shutil.which("ffprobe")
+    faltan = []
+    if not ffmpeg: faltan.append(f"ffmpeg no encontrado o no ejecutable: {ffmpeg_bin or 'ffmpeg'}")
+    if not ffprobe: faltan.append(f"ffprobe no encontrado o no ejecutable: {ffprobe_bin or 'ffprobe'}")
+    if faltan:
         return {"ok": False, "veredicto": "BLOQUEADO",
-                "blockers": ["Se requieren ffmpeg y ffprobe en PATH"], "configuration": cfg}
+                "blockers": faltan, "configuration": cfg}
     blockers, media, video, audio = [], None, None, None
     try:
         media = _probe(path, ffprobe, int(cfg["subprocess_timeout_s"]))
-        video = _analyze_video(path, media, ffmpeg, cfg, scene_boundaries)
+        presupuesto = _presupuesto_timeout(media, cfg)
+        cfg["subprocess_timeout_s"] = presupuesto
+        video = _analyze_video(path, media, ffmpeg, cfg, scene_boundaries, timeout=presupuesto)
         if not media["audio_present"]:
-            blockers.append("MP4 sin stream de audio")
+            blockers.append("MP4 sin stream de audio: no se pudieron medir LUFS ni true peak")
         else:
-            audio = _analyze_audio(path, ffmpeg, cfg)
+            audio = _analyze_audio(path, ffmpeg, cfg, timeout=presupuesto)
             blockers.extend(audio["blockers"])
         for name, events in (("negros", video["black_runs"]), ("blancos", video["white_runs"]),
                              ("congelaciones", video["freeze_runs"]),
