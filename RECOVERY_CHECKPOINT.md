@@ -9,7 +9,7 @@ Paquete GPT: sha256 `338cb374d93040936d06006c7e55d59c4d7b8a954ba7a174781ffc427e6
 ## Estado
 Subir a `motor-v6` NO equivale aprobación. Mejora 1 pendiente revisión
 técnica, veto OpenCode y aprobación expresa de Alejandro. No mejora 2,
-no merge a `main`, no publicar.
+no merge a `main`, no publicar. No se autoriza paso a VM ni mejora 2.
 
 ## Implementado
 - `qa_tecnico.py`: segunda puerta sobre MP4 decodificado, sin modificar fuente.
@@ -31,7 +31,7 @@ no merge a `main`, no publicar.
   (-19..-14 y -1.0) que QA local (-30..-12 y -0.5); módulo independiente
   evita duplicar QA visual/semántico en qa_postrender.
 
-## Estado GitHub Actions 2026-12-30 5:56 pm CST
+## Estado GitHub Actions 2026-12-30 6:04 pm CST — TERMINADO PASS
 - Workflow exacto del paquete: 978 bytes, sha256
   `c06fec5073db4e66fa61c7760442c44d94698b15162261ef68fcafa2d9eab65a`.
 - Incorporación previa con la integración GitHub: HTTP 403
@@ -42,14 +42,29 @@ no merge a `main`, no publicar.
 - Run disparado por push:
   https://github.com/openmainAI/Motor-kingdoms-/actions/runs/52864366562
 - Estado verificado 5:56 pm CST: job `qa-tecnico` en **Queued**,
-  esperando runner `ubuntu-latest`. Sin resultado ni logs todavía;
-  CI no se afirma PASS ni FAIL.
-- `main` intacta en `1e6f4452af9cd35cc5482686d2b47befe28f220f`.
-  Sin cambios de umbrales ni código QA en esta tarea.
+  esperando runner `ubuntu-latest`.
+- Resultado verificado en vivo 6:04 pm CST: run **Completed / Success**,
+  duración total 19m 20s (incluye espera en cola).
+- Job único `qa-tecnico`: **succeeded en 23s**.
+  https://github.com/openmainAI/Motor-kingdoms-/actions/runs/52864366562/job/163653674137
+- Pasos del job, todos con éxito: Set up job, Checkout, Python 3.12,
+  Instalar FFmpeg, Ejecutar pruebas MP4 sinteticas,
+  Compilar puerta e integracion, Post Python 3.12, Post Checkout,
+  Complete job.
+- Anotación: 1 warning en Complete job — Node.js 20 deprecated;
+  actions/checkout@v4 y actions/setup-python@v5 forzadas a Node.js 24.
+  No afecta el resultado PASS.
+- Logs completos: requieren iniciar sesión en GitHub
+  ("Sign in to view logs"); sin sesión solo se ven pasos y anotación.
+- `main` intacta en `1e6f4452af9cd35cc5482686d2b47befe28f220f`,
+  verificado 6:05 pm CST. Sin cambios de umbrales ni código QA.
+- Chequeo programado `actions-qa-tecnico-check` desactivado tras
+  confirmar el resultado.
 
 ## Huecos / casos no cubiertos
 - Tolerancias deliberadas: negro/blanco <=0.30 s y congelado <=1.50 s pasan.
 - Sin cortes de escena declarados, cortes editoriales pueden marcarse salto.
 - Muestreo 96x170 a 30 fps: defectos sub-frame o muy localizados pueden escapar.
-- Pendiente: resultado GitHub Actions, revisión técnica, veto OpenCode
-  y aprobación expresa de Alejandro.
+- Pendiente: revisión técnica, veto OpenCode y aprobación expresa de
+  Alejandro (aprobación ejecutiva). CI PASS no aprueba la mejora 1.
+  No paso a VM, no mejora 2, no merge a `main` sin su sí.
