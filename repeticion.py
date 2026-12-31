@@ -51,4 +51,72 @@ def errores_repeticion(inventory: dict) -> list[str]:
         if n > MAX_REUSO_VARIANTE:
             errores.append(
                 f"{nombre} variante reutilizada {n} veces (max {MAX_REUSO_VARIANTE}): {var}")
+    errores += _errores_misma_obra(inventory)
+    return errores
+
+
+def _obra_de(recurso: dict) -> str:
+    for campo in ("source_url", "obra", "fuente_url", "base_obra",
+                  "obra_fuente", "original"):
+        valor = str(recurso.get(campo) or "").strip()
+        if valor:
+            return valor
+    contrato = recurso.get("visual_contract") or {}
+    return str(contrato.get("source_url") or "").strip()
+
+
+def _errores_misma_obra(inventory: dict) -> list[str]:
+    """Misma obra fuente en escenas/recursos distintos y retrato base
+    repetido sin variantes: espejear/recolorar no crea variante."""
+    errores = []
+    recursos = inventory.get("resources") or {}
+    # Misma obra para dos recursos distintos (una Urraca para dos reinas)
+    por_obra: dict[str, list[str]] = {}
+    for clave, res in recursos.items():
+        obra = _obra_de(res)
+        if obra:
+            por_obra.setdefault(obra, []).append(res.get("nombre", clave))
+    for obra, nombres in por_obra.items():
+        if len(nombres) > 1:
+            errores.append(f"misma obra fuente para {nombres}: {obra}")
+    # Misma obra en variantes de escenas distintas
+    for clave, res in recursos.items():
+        nombre = res.get("nombre", clave)
+        variantes = res.get("variantes_por_escena") or {}
+        obras_var = {}
+        for campo in ("variantes_source_url", "variantes_obra",
+                      "variantes_fuente"):
+            if isinstance(res.get(campo), dict):
+                obras_var.update({str(k): str(v) for k, v in
+                                  res[campo].items() if v})
+        if obras_var:
+            por_obra_esc: dict[str, list[str]] = {}
+            for esc, obra in obras_var.items():
+                por_obra_esc.setdefault(obra, []).append(esc)
+            for obra, escenas in por_obra_esc.items():
+                if len(escenas) > 1:
+                    errores.append(
+                        f"{nombre} misma obra fuente en escenas "
+                        f"{sorted(escenas)}: {obra}")
+        # Retrato base repetido: escenas>=2 y variantes no distintas
+        escenas_res = res.get("escenas")
+        n_escenas = len(escenas_res) if isinstance(escenas_res, list) \
+            else len(variantes)
+        distintas = {v for v in variantes.values() if v}
+        if res.get("tipo") == "personaje" and n_escenas >= 2 \
+                and len(distintas) < 2:
+            errores.append(
+                f"{nombre} retrato base repetido sin variantes en "
+                f"{n_escenas} escenas: {res.get('asset')}")
+    # Fondos: misma obra fuente en escenas distintas aunque cambie path
+    fondos_obra: dict[str, list[str]] = {}
+    for esc, fondo in (inventory.get("fondos_por_escena") or {}).items():
+        if isinstance(fondo, dict):
+            obra = _obra_de(fondo)
+            if obra:
+                fondos_obra.setdefault(obra, []).append(str(esc))
+    for obra, escenas in fondos_obra.items():
+        if len(escenas) > 1:
+            errores.append(f"fondo misma obra fuente en escenas "
+                           f"{sorted(escenas)}: {obra}")
     return errores

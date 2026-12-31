@@ -424,6 +424,14 @@ def build_asset_plan(script_text: str) -> dict[str, Any]:
         "fernando": "Ferdinand of Aragon portrait painting",
         "granada": "Granada Alhambra painting",
         "alhambra": "Alhambra palace painting",
+        "aixa": "Aixa mother of Boabdil portrait painting",
+        "gelmirez": "Diego Gelmirez portrait painting",
+        "santiago": "Santiago de Compostela cathedral painting",
+        "lucena": "Lucena Spain castle painting",
+        "ronda": "Ronda Spain painting",
+        "malaga": "Malaga Spain castle painting",
+        "zagal": "El Zagal Muhammad XIII portrait painting",
+        "batallador": "Alfonso the Battler portrait painting",
     }
     for item in resources.values():
         voice_context = " ".join(dict.fromkeys(scene["voz"] for scene in item["escenas"]))[:180]
@@ -508,17 +516,62 @@ IDENTIDAD_EXACTA = {
     "fernando": (["ferdinand of aragon", "fernando de aragon", "fernando el catolico", "ferdinand ii", "ferdinand v"], ["ferdinand vii", "fernando vii", "ferdinand vi"]),
     "granada": (["granada"], [".pdf"]),
     "alhambra": (["alhambra"], [".pdf"]),
+    "aixa": (["aixa", "aisha al-horra", "aisha bint"], []),
+    "gelmirez": (["gelmirez", "diego gelmirez", "xelmirez"], []),
+    "santiago": (["santiago de compostela", "santiago apostol",
+                  "saint james the greater", "compostela"],
+                 ["santiago de chile", "santiago de cuba"]),
+    "lucena": (["lucena"], []),
+    "ronda": (["ronda spain", "ronda malaga", "ronda andalusia",
+               "ronda, spain", "puente nuevo ronda"], ["ronda rousey"]),
+    "malaga": (["malaga"], []),
+    "zagal": (["zagal", "muhammad xiii", "mohamed xiii"], []),
+    "batallador": (["batallador", "alfonso the battler",
+                    "alfonso i of aragon", "alfonso i de aragon"], []),
+}
+
+# Sinonimos de objeto generico: identidad del objeto, no cualquier obra.
+# Sin regla propia el titulo debe nombrar el id (o su sinonimo exacto de
+# objeto); antes pasaba todo y entraba cualquier pieza del buscador.
+SINONIMOS_OBJETO = {
+    "escudo": ["escudo", "shield", "coat of arms", "arms of"],
+    "espada": ["espada", "sword"],
+    "corona": ["corona", "crown"],
+    "trono": ["trono", "throne"],
+    "bandera": ["bandera", "banner", "standard"],
+    "estandarte": ["estandarte", "standard", "banner"],
+    "castillo": ["castillo", "castle"],
+    "llaves": ["llaves", "keys"],
+    "llave": ["llave", "key"],
+    "caballo": ["caballo", "horse"],
+    "arco": ["arco", "bow", "arch"],
+    "tributo": ["tributo", "tribute"],
 }
 
 def identidad_ok(recurso_id: str, titulo: str) -> bool:
-    regla = IDENTIDAD_EXACTA.get(recurso_id)
-    if regla is None:
-        return True
+    """Identidad estricta: el titulo nombra al recurso o se descarta.
+
+    Con regla: acepta/rechaza de IDENTIDAD_EXACTA. Sin regla: el titulo
+    debe contener el id/nombre normalizado (todos sus tokens) o el
+    sinonimo exacto de objeto; nunca pasa todo."""
     titulo_norm = norm(titulo)
-    acepta, rechaza = regla
-    if any(malo in titulo_norm for malo in rechaza):
+    regla = IDENTIDAD_EXACTA.get(recurso_id) or next(
+        (IDENTIDAD_EXACTA[t] for t in re.split(r"[-_ ]+", norm(recurso_id))
+         if t in IDENTIDAD_EXACTA), None)
+    if regla is not None:
+        acepta, rechaza = regla
+        if any(malo in titulo_norm for malo in rechaza):
+            return False
+        return any(bueno in titulo_norm for bueno in acepta)
+    rid = norm(recurso_id).replace("-", " ").replace("_", " ")
+    tokens = [t for t in rid.split() if len(t) >= 3]
+    if not tokens:
         return False
-    return any(bueno in titulo_norm for bueno in acepta)
+    palabras = set(re.findall(r"[a-z0-9]+", titulo_norm))
+    if all(t in palabras for t in tokens):
+        return True
+    return any(sin in titulo_norm
+               for sin in SINONIMOS_OBJETO.get(tokens[-1], []))
 
 def search_candidates(
     script_path: str | Path,
@@ -547,9 +600,13 @@ def search_candidates(
         candidates: list[dict[str, Any]] = []
         image_paths: list[Path] = []
         queries = [item["consulta"], item["consulta"] + " museum public domain"]
+        # Evidencia por recurso: cada llamada proveedor/ronda/consulta/
+        # resultado queda en el manifest; sin esto no hay inventario.
+        evidencia: list[dict[str, Any]] = []
         # Banco de aprobados primero: sin API, sin repetir quemados
         try:
             import banco as _banco
+            _banco_antes = len(candidates)
             for entrada in _banco.buscar(item["nombre"], reel_actual=root.name):
                 if entrada["quemado"]:
                     global_errors.append(f"{item['nombre']} / banco {entrada['sha256'][:10]}: quemado en {entrada['quemado_en']}, no se repite")
@@ -573,20 +630,36 @@ def search_candidates(
                     "origen": entrada.get("origen", "museo"),
                 })
                 image_paths.append(destino)
+            evidencia.append({"proveedor": "Banco Kingdoms", "ronda": 0,
+                              "consulta": item["nombre"], "resultado": "ok",
+                              "candidatos_aceptados": len(candidates) - _banco_antes,
+                              "error": None})
         except Exception as error:
             global_errors.append(f"{item['nombre']} / banco: {error}")
+            evidencia.append({"proveedor": "Banco Kingdoms", "ronda": 0,
+                              "consulta": item["nombre"], "resultado": "error",
+                              "candidatos_aceptados": 0, "error": str(error)})
         for round_number in range(1, rounds + 1):
             for provider in providers:
                 try:
                     found = provider.search(queries[round_number - 1], candidates_per_round)
                 except Exception as error:
                     global_errors.append(f"{item['nombre']} / {provider.name} / ronda {round_number}: {error}")
+                    evidencia.append({"proveedor": provider.name,
+                                      "ronda": round_number,
+                                      "consulta": queries[round_number - 1],
+                                      "resultado": "error",
+                                      "candidatos_devueltos": 0,
+                                      "candidatos_aceptados": 0,
+                                      "error": str(error)})
                     continue
                 accepted_in_provider = 0
+                descartados_identidad = 0
                 for candidate in found:
                     if candidate.candidate_id in seen or not license_allowed(candidate.license_name):
                         continue
                     if not identidad_ok(item["id"], candidate.title):
+                        descartados_identidad += 1
                         global_errors.append(f"{item['nombre']} / {candidate.candidate_id}: descartado por identidad, titulo no nombra al recurso: {candidate.title[:80]}")
                         continue
                     if not candidate.page_url or not candidate.image_url:
@@ -625,10 +698,21 @@ def search_candidates(
                         if "429" in str(error):
                             global_errors.append(f"{item['nombre']} / {provider.name}: detenido por HTTP 429")
                             break
+                evidencia.append({"proveedor": provider.name,
+                                  "ronda": round_number,
+                                  "consulta": queries[round_number - 1],
+                                  "resultado": "ok",
+                                  "candidatos_devueltos": len(found),
+                                  "candidatos_aceptados": accepted_in_provider,
+                                  "descartados_identidad": descartados_identidad,
+                                  "error": None})
         sheet = root / "contact_sheets" / f"{item['id']}.jpg"
         _contact_sheet(image_paths, sheet)
         resource_records[item["id"]] = {
             "recurso": item, "candidatos": candidates,
+            "evidencia_busqueda": evidencia,
+            "busqueda": {"evidencia": evidencia, "rondas": rounds,
+                         "proveedores": [p.name for p in providers]},
             "contact_sheet": str(sheet.relative_to(root)) if image_paths else None,
             "estado": "candidatos_disponibles" if candidates else "SIN_CANDIDATOS_VALIDOS",
             "fallback_requerido": not bool(candidates),
@@ -651,6 +735,115 @@ def _load_json(path: str | Path) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise PreparationError(f"JSON debe contener un objeto: {path}")
     return payload
+
+
+def _evidencia_de(recurso: dict) -> list:
+    for campo in ("evidencia_busqueda", "evidencia"):
+        if isinstance(recurso.get(campo), list) and recurso[campo]:
+            return recurso[campo]
+    busqueda = recurso.get("busqueda")
+    if isinstance(busqueda, list) and busqueda:
+        return busqueda
+    if isinstance(busqueda, dict):
+        for campo in ("evidencia", "evidencia_busqueda", "llamadas"):
+            if isinstance(busqueda.get(campo), list) and busqueda[campo]:
+                return busqueda[campo]
+    return []
+
+
+def _fallback_declarado(recurso: dict) -> bool:
+    """Fallback Flow/HF declarado explicito, nunca disfrazado de museo."""
+    estilo = oleo_estricto.estilo_de(recurso)
+    contrato = recurso.get("visual_contract") or {}
+    if recurso.get("fallback_declarado") is True and estilo in (
+            "flow_declarado", "hf_declarado", "generado_declarado"):
+        return True
+    fallback = recurso.get("fallback")
+    if isinstance(fallback, dict) and oleo_estricto.estilo_de(fallback) in (
+            "flow_declarado", "hf_declarado", "generado_declarado"):
+        return True
+    return bool(estilo in ("flow_declarado", "hf_declarado",
+                           "generado_declarado")
+                and (recurso.get("generation_declared")
+                     or contrato.get("generation_declared")))
+
+
+def validar_evidencia_busqueda(datos, base=None) -> list[str]:
+    """Bloquea inventario/manifest sin evidencia de busqueda.
+
+    Cada recurso exige evidencia por proveedor (proveedor/ronda/
+    consulta/resultado) en asset_candidates, o fallback Flow/HF
+    declarado. Un inventario manual COMPLETE sin asset_candidates ni
+    evidencia no pasa: es el bypass que dejo pasar Boabdil/Urraca."""
+    errores: list[str] = []
+    if isinstance(datos, (str, Path)):
+        ruta = Path(datos)
+        if not ruta.is_file():
+            return [f"evidencia busqueda: no existe {ruta}"]
+        base = base or ruta.parent
+        datos = _load_json(ruta)
+    if not isinstance(datos, dict):
+        return ["evidencia busqueda: datos no son objeto JSON"]
+    base = Path(base) if base else (
+        Path(datos["output_root"]) if datos.get("output_root") else None)
+    # Referencia a manifest asset_candidates: se carga y se valida.
+    ref = next((datos[c] for c in ("asset_candidates", "manifest_ref",
+                                    "manifest", "asset_candidates_ref")
+                if datos.get(c)), None)
+    evidencia_manifest: dict[str, list] = {}
+    if isinstance(ref, dict):
+        errores += validar_evidencia_busqueda(ref, base)
+        for clave, rec in (ref.get("recursos") or {}).items():
+            if isinstance(rec, dict):
+                evidencia_manifest[clave] = _evidencia_de(rec)
+    elif isinstance(ref, str):
+        ruta_ref = Path(ref)
+        if not ruta_ref.is_absolute() and base:
+            ruta_ref = base / ruta_ref
+        if not ruta_ref.is_file():
+            errores.append(f"evidencia busqueda: asset_candidates "
+                           f"referenciado no existe: {ref}")
+        else:
+            manifest = _load_json(ruta_ref)
+            errores += validar_evidencia_busqueda(manifest, ruta_ref.parent)
+            for clave, rec in (manifest.get("recursos") or {}).items():
+                if isinstance(rec, dict):
+                    evidencia_manifest[clave] = _evidencia_de(rec)
+    recursos = datos.get("recursos") or datos.get("resources")
+    if not isinstance(recursos, dict) or not recursos:
+        # Manifest ya validado por referencia sin recursos propios: ok
+        # solo si la referencia traia evidencia; si no, hueco declarado.
+        if not evidencia_manifest:
+            errores.append("evidencia busqueda: sin recursos ni "
+                           "asset_candidates con evidencia")
+        return errores
+    for clave, rec in recursos.items():
+        if not isinstance(rec, dict):
+            errores.append(f"{clave}: recurso invalido sin evidencia")
+            continue
+        nombre = (rec.get("nombre")
+                  or (rec.get("recurso") or {}).get("nombre") or clave)
+        evidencia = _evidencia_de(rec) or evidencia_manifest.get(clave, [])
+        if not evidencia:
+            if _fallback_declarado(rec):
+                continue
+            errores.append(
+                f"{nombre}: sin evidencia de busqueda por proveedor "
+                "(asset_candidates) ni fallback Flow/HF declarado; "
+                "inventario manual COMPLETE bloqueado")
+            continue
+        for llamada in evidencia:
+            if not isinstance(llamada, dict) or not (
+                    (llamada.get("proveedor") or llamada.get("provider"))
+                    and llamada.get("ronda") is not None
+                    and (llamada.get("consulta") or llamada.get("query"))
+                    and (llamada.get("resultado") or llamada.get("estado")
+                         or llamada.get("error"))):
+                errores.append(
+                    f"{nombre}: evidencia incompleta, exige proveedor/"
+                    f"ronda/consulta/resultado: {llamada!r}")
+                break
+    return errores
 
 
 _REMBG_SESSION: Any = None
@@ -889,6 +1082,9 @@ def prepare_selected(
                 "layers": layers, "qa_template": qa_template,
                 "estilo": oleo_estricto.estilo_de({"estilo": estilo}),
                 "origen": oleo_estricto.estilo_de({"estilo": estilo}),
+                "busqueda": entry.get("busqueda") or {
+                    "evidencia": entry.get("evidencia_busqueda", [])},
+                "evidencia_busqueda": entry.get("evidencia_busqueda", []),
                 "estado": "PENDIENTE_QA_VISUAL_FINAL",
             }
         except Exception as error:
@@ -897,6 +1093,7 @@ def prepare_selected(
     review = {
         "version": VERSION, "estado": "LISTO_PARA_QA" if not errors and len(resources_out) == len(manifest.get("recursos", {})) else "BLOQUEADO",
         "output_root": str(root), "recursos": resources_out, "errores": errors,
+        "asset_candidates": str(Path(manifest_path).resolve()),
         "instruccion": "Muse debe revisar activos/recortes/capas, completar final_score (8-10), asset_integrity=true, identity_consistency=true; si hay cutout, cutout_integrity=true y no_white_halo=true; añadir notes antes de approve.",
     }
     (root / "cutout_review.json").write_text(json.dumps(review, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -915,6 +1112,14 @@ def approve_inventory(review_path: str | Path, qa_path: str | Path) -> dict[str,
 
     if review.get("estado") != "LISTO_PARA_QA":
         errors.append("preparación previa no está LISTO_PARA_QA")
+    # Con manifest ref o campo busqueda, la evidencia es obligatoria:
+    # sin llamadas proveedor/ronda/consulta/resultado no hay COMPLETE.
+    if any(review.get(c) for c in ("asset_candidates", "manifest_ref",
+                                    "manifest", "asset_candidates_ref")) \
+            or any(isinstance(r, dict) and (r.get("busqueda")
+                                            or r.get("evidencia_busqueda"))
+                   for r in review.get("recursos", {}).values()):
+        errors += validar_evidencia_busqueda(review, base=root)
 
     for key, record in review.get("recursos", {}).items():
         result = qa_resources.get(key)
@@ -987,6 +1192,8 @@ def approve_inventory(review_path: str | Path, qa_path: str | Path) -> dict[str,
             "autor": record["candidate"]["author"], "credit": record["candidate"]["credit"],
             "fecha_consulta_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "escenas": record["recurso"]["escenas"], "capas": record["layers"],
+            "busqueda": record.get("busqueda"),
+            "evidencia_busqueda": record.get("evidencia_busqueda", []),
             "qa": {**record["qa_template"], **result}, "estado": "listo",
             "estilo": record.get("estilo"), "origen": record.get("origen"),
             # visual_contract oleo estricto: procedencia + revision Muse
@@ -1026,6 +1233,7 @@ def approve_inventory(review_path: str | Path, qa_path: str | Path) -> dict[str,
     inventory = {
         "version": VERSION, "status": "COMPLETE" if complete else "BLOCKED",
         "ready_for_timeline": complete, "output_root": str(root),
+        "asset_candidates": review.get("asset_candidates"),
         "resources": final_resources, "errors": errors,
     }
     target = root / "inventory.json"

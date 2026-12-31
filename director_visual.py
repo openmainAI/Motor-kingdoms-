@@ -24,9 +24,59 @@ GUERRA = ["avanzan", "castillo", "batalla", "guerra", "cercada", "muros",
           "ejercito", "asedio"]
 ENTREGA = ["entrega", "llaves", "rinde", "rendicion"]
 
+# Entidades/objetos narrados que exigen LLAMA en su escena: si la voz
+# los nombra y no entran, el disparador se pierde (Zagal, Ronda,
+# Malaga, Batallador, tributo, lodo... en Boabdil/Urraca).
+LEXICO_SIN_LLAMA = {
+    "zagal": "personaje", "batallador": "personaje",
+    "candespina": "lugar", "viadangos": "lugar",
+    "ronda": "lugar", "malaga": "lugar", "lucena": "lugar",
+    "castilla": "lugar", "galicia": "lugar", "leon": "lugar",
+    "granada": "lugar", "alhambra": "lugar", "santiago": "lugar",
+    "aixa": "personaje", "gelmirez": "personaje",
+    "tributo": "objeto", "caballo": "objeto", "lodo": "objeto",
+    "llaves": "objeto", "espada": "objeto", "escudo": "objeto",
+    "corona": "objeto", "trono": "objeto", "bandera": "objeto",
+    "castillo": "lugar", "batalla": "objeto",
+}
+_VARIANTES_SIN_LLAMA = {
+    "caballos": "caballo", "caballeria": "caballo", "llave": "llaves",
+    "espadas": "espada", "escudos": "escudo", "banderas": "bandera",
+    "castillos": "castillo", "batallas": "batalla", "coronas": "corona",
+    "tronos": "trono", "tributos": "tributo",
+}
+# LLAMA que cubre el alias narrado (Alfonso cubre Batallador).
+_ALIAS_CUBRE = {"batallador": {"alfonso"}, "zagal": {"zagal"},
+                "leon": {"leon"}}
+
+
+def entidades_sin_llama(guion: str) -> list[dict]:
+    """Entidades/objetos nombrados en la voz sin LLAMA en esa escena."""
+    import re
+    salida = []
+    for idx, bloque in enumerate(motor_v6.parse_bloques(guion)):
+        voz = tp.norm(bloque["voz"])
+        llamadas = {tp.norm(c["nombre"]) for c in bloque["llamadas"]}
+        tokens_llama = {t for n in llamadas for t in n.split()}
+        detectadas = {}
+        for palabra in re.findall(r"[a-z]+", voz):
+            canonica = _VARIANTES_SIN_LLAMA.get(palabra, palabra)
+            if canonica in LEXICO_SIN_LLAMA:
+                detectadas[canonica] = LEXICO_SIN_LLAMA[canonica]
+        for entidad, tipo in detectadas.items():
+            cubre = _ALIAS_CUBRE.get(entidad, {entidad})
+            if entidad in tokens_llama or cubre & tokens_llama:
+                continue
+            salida.append({"entidad": entidad, "tipo": tipo,
+                           "escena": idx, "voz": bloque["voz"],
+                           "error": f"escena {idx}: '{entidad}' narrado "
+                                    "sin LLAMA, disparador perdido"})
+    return salida
+
 
 def plan(guion: str, inventory: dict) -> dict:
     bloques = motor_v6.parse_bloques(guion)
+    sin_llama = entidades_sin_llama(guion)
     en_inventario = {tp.norm(r.get("nombre", "")) for r in inventory.get("resources", {}).values()
                      if not oleo_estricto.validar_recurso(r.get("nombre", ""), r)}
     escenas, escala_prota = [], 1.0
@@ -79,12 +129,17 @@ def plan(guion: str, inventory: dict) -> dict:
                           "el acontecimiento"},
             "recursos": recursos_para_beat(sem, inventory),
             "obligatorios": obligatorios, "complementarios": complementarios,
+            "entidades_sin_llama": [s for s in sin_llama
+                                    if s["escena"] == idx],
             "decorativos": [{"tipo": "vineta_y_sombra_papel",
                              "funcion": "profundidad sin distraer"}],
             "evolucion_protagonista": {"escala": round(escala_prota, 3),
                                        "descripcion": evolucion},
             "cierre_payoff": idx == len(bloques) - 1})
+    errores = [s["error"] for s in sin_llama]
     return {"version": "2.0.0-semantico", "escenas": escenas,
+            "entidades_sin_llama": sin_llama,
+            "errores": errores, "bloqueos": list(errores),
             "regla": "oleo estricto: complementarios solo oleo_museo/pintura_historica/representacion_epoca/flow_declarado/hf_declarado; sin exacto, prompt Flow oleo listo"}
 
 

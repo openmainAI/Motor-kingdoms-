@@ -88,3 +88,4 @@ visto de Alejandro no se publica.
 - Revisión técnica y veto OpenCode: APPROVE, ya no pendientes. Aprobación ejecutiva GPT/Alejandro registrada.
 - Skipped=1: test_objeto_aparece_en_frame sin produccion boabdil-v04 en clon, justificado.
 - Fondo Kingdoms: Google Flow escenario vacio oleo sin personajes, puerta en oleo_estricto.
+- Correcciones editoriales aplicadas en motor-v6: búsqueda obligatoria/evidencia, LLAMA, sin óvalo/fondo retrato, QA editorial, recorte, repetición obra. Suite 177 OK skipped=1.

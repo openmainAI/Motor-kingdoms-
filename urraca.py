@@ -101,13 +101,15 @@ def puerta_qa(notas: list[float]) -> dict:
             "notas": list(notas)}
 
 
-def recorte_impecable(png: str | pathlib.Path) -> dict:
+def recorte_impecable(png: str | pathlib.Path, tipo: str | None = None) -> dict:
     """Regla dura 30 dic: TODO impecable y TODO recortado.
 
-    Rechaza pieza rectangular/tarjeta (alpha llena el bbox), borde blanco
-    o halo, fantasma (masa semitransparente) y recorte roto (sujeto
-    fragmentado en componentes separados). Sin impecable no hay render:
-    se cambia obra o Flow/HF declarado.
+    Rechaza pieza rectangular/tarjeta (alpha llena el bbox; personaje
+    relleno >75%), bordes rectos (alpha opaco continuo >60% en un
+    borde del bbox), cortado (alpha opaco pegado a borde superior o
+    lateral de la imagen), borde blanco/halo, fantasma
+    (semitransparente >18%) y recorte roto. Sin impecable no hay
+    render: se cambia obra o Flow/HF declarado.
     """
     im = Image.open(png).convert("RGBA")
     alpha = im.getchannel("A")
@@ -124,10 +126,40 @@ def recorte_impecable(png: str | pathlib.Path) -> dict:
     borde_blanco = sum(1 for r, g, b, a in datos
                        if 10 < a <= 245 and r > 235 and g > 235 and b > 235)
     relleno = opacos / total
-    if relleno > 0.92:
-        errores.append(f"pieza rectangular/tarjeta: alpha llena {relleno:.0%} del bbox")
+    umbral_relleno = 0.75 if tipo == "personaje" else 0.92
+    if relleno > umbral_relleno:
+        errores.append(f"pieza rectangular/tarjeta: alpha llena {relleno:.0%} "
+                       f"del bbox (max {umbral_relleno:.0%}"
+                       f"{' personaje' if tipo == 'personaje' else ''})")
     if semi / total > 0.18:
         errores.append(f"fantasma: {semi/total:.0%} de masa semitransparente")
+    # Bordes rectos: alpha opaco continuo en un borde del bbox = tarjeta
+    # o mascara rectangular/ovalada recortada, no silueta de papel.
+    alfa = alpha.crop(bbox)
+    aw, ah = alfa.size
+    pix_alfa = alfa.load()
+    bordes = {
+        "superior": sum(1 for x in range(aw) if pix_alfa[x, 0] > 245) / aw,
+        "inferior": sum(1 for x in range(aw) if pix_alfa[x, ah - 1] > 245) / aw,
+        "izquierdo": sum(1 for y in range(ah) if pix_alfa[0, y] > 245) / ah,
+        "derecho": sum(1 for y in range(ah) if pix_alfa[aw - 1, y] > 245) / ah,
+    }
+    for lado, ratio in bordes.items():
+        if ratio > 0.60:
+            errores.append(f"borde recto {lado}: alpha opaco continuo "
+                           f"{ratio:.0%} del borde (>60%), tarjeta/mascara")
+    # Cortado: sujeto pegado a borde superior/lateral de la imagen
+    # (cabeza o cuerpo cercenado por el encuadre de la obra).
+    pegado = []
+    if y0 <= 2 and bordes["superior"] > 0.10:
+        pegado.append("superior")
+    if x0 <= 2 and bordes["izquierdo"] > 0.10:
+        pegado.append("izquierdo")
+    if x1 >= im.width - 2 and bordes["derecho"] > 0.10:
+        pegado.append("derecho")
+    if pegado:
+        errores.append("recorte cortado: alpha opaco pegado a borde "
+                       + "/".join(pegado) + " de la imagen")
     if semi and borde_blanco / semi > 0.35:
         errores.append(f"borde blanco/halo: ratio {borde_blanco/semi:.2f}")
     # roto: componentes opacos separados (muestreo rejilla 200x200)
@@ -150,5 +182,8 @@ def recorte_impecable(png: str | pathlib.Path) -> dict:
             errores.append(f"recorte roto: {len(componentes)} fragmentos, resto {resto/sum(componentes):.0%}")
     return {"impecable": not errores, "errores": errores,
             "relleno_bbox": round(relleno, 3),
+            "umbral_relleno": umbral_relleno,
+            "bordes_rectos": {k: round(v, 3) for k, v in bordes.items()},
+            "pegado_bordes": pegado,
             "semi_ratio": round(semi / total, 3),
             "componentes": len(componentes)}

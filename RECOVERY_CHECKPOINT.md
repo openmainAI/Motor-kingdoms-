@@ -97,3 +97,13 @@ no merge a `main`, no publicar. No se autoriza paso a VM ni mejora 2.
 - Veto OpenCode APPROVE, revisión técnica aprobada.
 - Skipped=1 identificado: test_director.test_objeto_aparece_en_frame, motivo "sin produccion boabdil-v04" en clon VM (producción no incluida en repo). No oculta fallo QA técnico; 22/22 MP4 corrieron.
 - Cambio fondo Flow vacio oleo sin personajes, rama motor-v6.
+
+## Correcciones editoriales post-auditoría (30 dic 2026)
+- preparador: identidad estricta sin regla, reglas aixa/gelmirez/santiago/lucena/ronda/malaga/zagal/batallador, evidencia proveedores por recurso, validar_evidencia_busqueda bloquea inventario sin búsqueda ni fallback declarado.
+- director: entidades_sin_llama bloquea narrados sin LLAMA.
+- render: sin máscara oval gloria, fondo retrato rechazado, variantes obligatorias >=3 escenas, clamp primer plano ancho<=1000, escudo <=480 salvo detalle.
+- qa_postrender: objetos sobre cuerpos, duplicados, títulos zona segura.
+- urraca: recorte personaje relleno>75%, bordes rectos, cortado, fantasma.
+- repeticion: misma obra fuente y retrato base sin variantes.
+- CI: suite completa discover, paths *.py.
+- Suite local: 177 tests OK (skipped=1 justificado).

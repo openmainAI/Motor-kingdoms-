@@ -35,13 +35,96 @@ GLORIA_ANCHO = 1020  # 94% de 1080, >76% (821px) gloria monumental v08
 GLORIA_MIN_PX = 821
 
 
+def _errores_variantes(inventory: dict) -> list[str]:
+    """Variante silenciosa prohibida: personaje en >=3 escenas con un
+    solo retrato base (mismo busto Boabdil/Urraca) bloquea el gate."""
+    errores = []
+    n_fondos = len(inventory.get("fondos_por_escena") or {})
+    for clave, res in (inventory.get("resources") or {}).items():
+        if res.get("tipo") != "personaje":
+            continue
+        escenas = res.get("escenas")
+        n = len(escenas) if isinstance(escenas, list) else 0
+        variantes = res.get("variantes_por_escena") or {}
+        n = max(n, len(variantes))
+        if res.get("rol") == "protagonista" or \
+                inventory.get("protagonista") in (clave, res.get("nombre")):
+            n = max(n, n_fondos)
+        distintas = {v for v in variantes.values() if v}
+        if n >= 3 and len(distintas) < 2:
+            errores.append(
+                f"{res.get('nombre', clave)}: protagonista/personaje en "
+                f"{n} escenas sin variantes (mismo retrato base); "
+                "variantes_por_escena con >=2 obras distintas o no hay render")
+    return errores
+
+
+def _errores_gloria_gate(inventory: dict, base=None) -> list[str]:
+    """Gloria solo silueta alpha PNG: jpg/rectangulo no entra con
+    mascara ovalada inventada en render."""
+    errores = []
+    for clave, res in (inventory.get("resources") or {}).items():
+        if res.get("tipo") != "lugar":
+            continue
+        asset = str(res.get("asset") or "")
+        if not asset.lower().endswith(".png"):
+            errores.append(
+                f"{res.get('nombre', clave)}: gloria sin silueta alpha "
+                f"PNG ({asset or 'sin asset'}); mascara ovalada prohibida, "
+                "recorte PNG limpio o hueco Flow declarado")
+            continue
+        if base is not None:
+            ruta = pathlib.Path(base) / asset
+            if ruta.is_file():
+                try:
+                    with Image.open(ruta) as im:
+                        alfa = im.convert("RGBA").getchannel("A")
+                        if alfa.getextrema()[0] > 245:
+                            errores.append(
+                                f"{res.get('nombre', clave)}: gloria PNG "
+                                "opaco rectangular sin silueta alpha")
+                except Exception as error:
+                    errores.append(f"{res.get('nombre', clave)}: gloria "
+                                   f"no medible: {error}")
+    return errores
+
+
 def gate_inventario(inventory: dict, base=None) -> list[str]:
     """Puerta oleo estricto con visual_contract: bloquea mp4 antes de
     ffmpeg si algun elemento no es oleo/epoca/Flow declarado con
     procedencia, style_score>=9, revision Muse y SHA aprobado."""
-    return (oleo_estricto.validar_inventario(
+    errores = oleo_estricto.validar_inventario(
         inventory, base=base, exigir_contrato=True)
-        + [f"repeticion: {e}" for e in repeticion.errores_repeticion(inventory)])
+    # Fondo retrato/personajes: validar_fondo explicito + fondo que es
+    # el asset/original de un personaje aunque declare Flow.
+    assets_personaje = {}
+    for res in (inventory.get("resources") or {}).values():
+        if res.get("tipo") == "personaje":
+            for campo in ("asset", "original"):
+                if res.get(campo):
+                    assets_personaje[str(res[campo])] = res.get("nombre")
+    for esc, fondo in (inventory.get("fondos_por_escena") or {}).items():
+        if isinstance(fondo, dict):
+            errores += oleo_estricto.validar_fondo(f"fondo escena {esc}", fondo)
+            if str(fondo.get("path") or "") in assets_personaje:
+                errores.append(
+                    f"fondo escena {esc}: fondo es el retrato de "
+                    f"{assets_personaje[str(fondo.get('path'))]}, "
+                    "escenario vacio Flow obligatorio")
+    errores += _errores_variantes(inventory)
+    errores += _errores_gloria_gate(inventory, base)
+    # Escudo tarjeta gigante: alto>480 solo detalle declarado.
+    for clave, res in (inventory.get("resources") or {}).items():
+        cfg = res.get("objeto_render") or {}
+        if "escudo" in str(res.get("nombre", clave)).lower() \
+                and isinstance(cfg.get("alto"), (int, float)) \
+                and cfg["alto"] > 480 and not cfg.get("detalle"):
+            errores.append(
+                f"{res.get('nombre', clave)}: escudo alto {cfg['alto']}px "
+                ">480 sin detalle declarado (escudo tarjeta)")
+    errores += [f"repeticion: {e}"
+                for e in repeticion.errores_repeticion(inventory)]
+    return list(dict.fromkeys(errores))
 
 
 def variante_para_escena(recurso: dict, escena_idx: int) -> str:
@@ -103,20 +186,37 @@ def recolocar_objeto_fuera_rostro(caja_obj: dict, cajas_personaje: list,
     return caja, False, True
 
 
+ESCUDO_ALTO_MAX = 480
+
+
 def alto_objeto(nombre: str, cfg: dict) -> int:
-    """Tamano segun tipo de objeto y llamada narrativa, no fijo."""
+    """Tamano segun tipo de objeto y llamada narrativa, no fijo.
+
+    Escudo por defecto <=480 (antes 760: escudo tarjeta que dominaba
+    la escena). Un alto explicito en cfg es configuracion del director
+    y el gate lo rechaza si >480 sin detalle declarado; el render
+    ademas lo clampea salvo encuadre detalle (alto_objeto_render)."""
     if cfg.get("alto"):
         return int(cfg["alto"])
     n = nombre.lower()
     if "estandarte" in n or "bandera" in n:
         return 840
     if "escudo" in n:
-        return 760
+        return ESCUDO_ALTO_MAX
     if "espada" in n:
         return 680
     if "corona" in n:
         return 520
     return 640
+
+
+def alto_objeto_render(nombre: str, cfg: dict, encuadre: str = "") -> int:
+    """Alto efectivo en frame: escudo <=480 salvo detalle."""
+    alto = alto_objeto(nombre, cfg)
+    detalle = bool(cfg.get("detalle")) or encuadre.startswith("detalle_objeto")
+    if "escudo" in nombre.lower() and not detalle:
+        return min(alto, ESCUDO_ALTO_MAX)
+    return alto
 
 
 def interpolar_keyframes(keyframes, t):
@@ -149,10 +249,17 @@ def interpolar_keyframes(keyframes, t):
     return dict(kfs[-1])
 
 
+PRIMER_PLANO_ANCHO_MAX = 1000  # <=1080 con margen de cara 40px/lado
+MARGEN_CARA_PX = 40
+
 ENCUADRE_RENDER = {
  # encuadre plan -> escala protagonista, desplazamiento cx, crop superior
- "primer_plano": {"escala": 1.42, "dx": 0, "crop_top": 0.55},
- "primer_plano_tension": {"escala": 1.35, "dx": -90, "crop_top": 0.60},
+ "primer_plano": {"escala": 1.42, "dx": 0, "crop_top": 0.55,
+                  "ancho_max_px": PRIMER_PLANO_ANCHO_MAX,
+                  "margen_cara_px": MARGEN_CARA_PX},
+ "primer_plano_tension": {"escala": 1.35, "dx": -90, "crop_top": 0.60,
+                          "ancho_max_px": PRIMER_PLANO_ANCHO_MAX,
+                          "margen_cara_px": MARGEN_CARA_PX},
  "detalle_objeto_con_actores": {"escala": 0.80, "dx": -210, "crop_top": 1.0},
  "detalle_objeto": {"escala": 0.62, "dx": -300, "crop_top": 1.0},
  "plano_general_accion": {"escala": 0.60, "dx": 0, "crop_top": 1.0},
@@ -168,6 +275,18 @@ def parametros_encuadre(plan_visual, escena_idx):
     if escena_idx < len(esc):
         enc = esc[escena_idx].get("direccion", {}).get("encuadre", enc)
     return enc, ENCUADRE_RENDER.get(enc, ENCUADRE_RENDER["busto_o_medio"])
+
+
+def clamp_primer_plano(ancho: int, alto: int, cx: float,
+                       ancho_max: int = PRIMER_PLANO_ANCHO_MAX,
+                       margen: int = MARGEN_CARA_PX):
+    """Primer plano sin cara cortada: ancho<=1080 (1000 con margen) y
+    caja dentro del lienzo con margen lateral. Devuelve (ancho,alto,cx)."""
+    if ancho > ancho_max:
+        alto = round(alto * ancho_max / ancho)
+        ancho = ancho_max
+    cx = min(max(cx, margen + ancho / 2), W - margen - ancho / 2)
+    return ancho, alto, cx
 
 class Render:
     def __init__(self, base: pathlib.Path, timeline: dict, inventory: dict,
@@ -193,6 +312,7 @@ class Render:
             str(k): v for k, v in inventory.get("fondos_por_escena", {}).items()}
         self.fondo_stats = {}
         self.gloria_ocupacion = {}
+        self.gloria_bloqueos = []
         self.cache, self.resize_cache, self.fondo_cache = {}, {}, {}
         # Entradas SOLO del registro sincronizador (protagonista,
         # lugares y objetos mismo registro); nada de nombrar()
@@ -321,6 +441,18 @@ class Render:
         if actor.get("sale"):
             cx -= round(max(0, t_local - (dur - 1.4)) * 130)
             opacity = max(0.0, 1 - max(0, t_local - (dur - 1.2)) / 1.2)
+        if es_prota and encuadre.startswith("primer_plano"):
+            # zoom cara cortada prohibido: ancho y margen de cara
+            ancho_c, alto_c, cx = clamp_primer_plano(
+                r.width, r.height, cx,
+                enc_p.get("ancho_max_px", PRIMER_PLANO_ANCHO_MAX),
+                enc_p.get("margen_cara_px", MARGEN_CARA_PX))
+            if (ancho_c, alto_c) != r.size:
+                clave_c = ("clamp_pp", nombre, ruta_var, ancho_c, alto_c)
+                if clave_c not in self.resize_cache:
+                    self.resize_cache[clave_c] = r.resize(
+                        (ancho_c, alto_c), Image.LANCZOS)
+                r = self.resize_cache[clave_c]
         clase = self.cache.get(("clase", nombre, ruta_var))
         if clase is None:
             try:
@@ -363,8 +495,17 @@ class Render:
                 "caja_visible": m["caja_visible"]}
 
     def gloria(self, canvas, actor, t_local, inicio=0, escena_idx=0):
-        """Lugar en gloria TODO recortado: silueta/mascara suave, sin tarjeta."""
+        """Lugar en gloria TODO recortado: solo silueta alpha PNG.
+
+        Sin PNG con silueta no hay gloria (mascara ovalada eliminada:
+        era el ovalo fantasma de Boabdil); queda bloqueo registrado."""
         ruta = self.assets[actor["nombre"]]
+        if not ruta.lower().endswith(".png"):
+            bloqueo = (f"gloria {actor['nombre']}: asset no PNG "
+                       f"({ruta}), sin mascara ovalada no hay gloria")
+            if bloqueo not in self.gloria_bloqueos:
+                self.gloria_bloqueos.append(bloqueo)
+            return None
         if ("gloria", ruta) in self.cache:
             im = self.cache[("gloria", ruta)]
             ancho = GLORIA_ANCHO
@@ -396,12 +537,12 @@ class Render:
             self.paste(canvas, r, cx - r.width / 2, cy - r.height / 2, min(1, entrada + 0.55))
             return self._gloria_medida(actor["nombre"], r, cx, cy)
         im = self.grado_piedra(self.img(ruta))
-        if not ruta.lower().endswith(".png"):
-            im = im.convert("RGBA")
-            mascara = Image.new("L", im.size, 0)
-            ImageDraw.Draw(mascara).ellipse(
-                (im.width * 0.04, im.height * 0.04, im.width * 0.96, im.height * 0.96), fill=255)
-            im.putalpha(mascara.filter(ImageFilter.GaussianBlur(28)))
+        if im.getchannel("A").getextrema()[0] > 245:
+            bloqueo = (f"gloria {actor['nombre']}: PNG opaco rectangular "
+                       "sin silueta alpha, no hay gloria")
+            if bloqueo not in self.gloria_bloqueos:
+                self.gloria_bloqueos.append(bloqueo)
+            return None
         bbox = im.getchannel("A").getbbox()
         if bbox:
             im = im.crop(bbox)
@@ -444,8 +585,11 @@ class Render:
         cfg = self.objeto_cfg.get(nombre, {})
         enc_obj, _ = parametros_encuadre(self.plan_visual, escena_idx)
         factor_detalle = 1.35 if enc_obj.startswith("detalle_objeto") else 1.0
-        alto_base = round(alto_objeto(nombre, cfg) * factor_detalle * (0.82 + 0.18 * entrada) * punch
+        alto_base = round(alto_objeto_render(nombre, cfg, enc_obj) * factor_detalle * (0.82 + 0.18 * entrada) * punch
                           * (1 + 0.008 * math.sin(t_local * 2.0)))
+        if "escudo" in nombre.lower() and factor_detalle == 1.0 \
+                and not cfg.get("detalle"):
+            alto_base = min(alto_base, ESCUDO_ALTO_MAX)
         cx0 = cfg.get("cx", 795 if actor["pos"]["zona"] != "izquierda" else 285)
         estado = self.estado_actor(actor, inicio + t_local)
         if estado:
@@ -524,7 +668,11 @@ class Render:
         dc.text((30, 20), texto, font=font, fill=(245, 238, 220, 255))
         escala = 0.9 + 0.1 * self.spring(t_local / 0.45)
         capa = capa.resize((round(capa.width * escala), round(capa.height * escala)), Image.LANCZOS)
-        self.paste(canvas, capa, (W - capa.width) / 2, 78)
+        x_tit = (W - capa.width) / 2
+        self.paste(canvas, capa, x_tit, 78)
+        return {"texto": texto, "caja": {"x": x_tit, "y": 78,
+                                         "ancho": capa.width,
+                                         "alto": capa.height}}
 
     def frame(self, t):
         escenas = self.timeline["escenas"]
@@ -622,10 +770,11 @@ class Render:
                                    default=0)},
                            "personajes": personajes_frame,
                            "objetos": objetos_frame,
-                           "gloria": gloria_frame})
+                           "gloria": gloria_frame,
+                           "fondo": fondo_ruta, "titulo": None})
         tit = next((a["titulo"] for a in e["actores"] if a["tipo"] == "titulo"), None)
         if tit:
-            self.titulo(canvas, tit, t_local)
+            self.trace[-1]["titulo"] = self.titulo(canvas, tit, t_local)
         return canvas.convert("RGB")
 
 
@@ -663,14 +812,16 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
                               prota0 is not None)
     if not hook["ok"]:
         return {"ok": False, "errores": hook["errores"], "hook_frame0": hook}
-    rutas_gate = [(res["nombre"], res["asset"]) for res in inventory["resources"].values()]
+    rutas_gate = [(res["nombre"], res["asset"], res.get("tipo"))
+                  for res in inventory["resources"].values()]
     for res in inventory["resources"].values():
         for esc, ruta_var in (res.get("variantes_por_escena") or {}).items():
-            rutas_gate.append((f"{res['nombre']} variante escena {esc}", ruta_var))
-    for nombre_gate, asset_gate in rutas_gate:
+            rutas_gate.append((f"{res['nombre']} variante escena {esc}",
+                               ruta_var, res.get("tipo")))
+    for nombre_gate, asset_gate, tipo_gate in rutas_gate:
         ruta = base / asset_gate
         if ruta.suffix.lower() == ".png":
-            imp = urraca.recorte_impecable(ruta)
+            imp = urraca.recorte_impecable(ruta, tipo=tipo_gate)
             if not imp["impecable"]:
                 return {"ok": False, "errores": [f"{nombre_gate}: recorte no impecable, "
                         "cambiar obra o Flow/HF declarado: " + "; ".join(imp["errores"])]}
@@ -679,6 +830,11 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
         return {"ok": False, "errores": sincronizacion["errores"],
                 "sincronizacion": sincronizacion}
     plan_visual = director_visual.guardar(base, guion, inventory)
+    if plan_visual.get("bloqueos"):
+        return {"ok": False,
+                "errores": [f"director: {b}"
+                            for b in plan_visual["bloqueos"]],
+                "plan_visual": plan_visual}
     os.environ["TMPDIR"] = os.path.expanduser("~/workspace/tmp-render")
     pathlib.Path(os.environ["TMPDIR"]).mkdir(parents=True, exist_ok=True)
     r = Render(base, timeline, inventory, sincronizacion, plan_visual)
@@ -714,6 +870,7 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
             "qa_postrender": qa_post, "qa_tecnico": informe_tecnico,
             "fondo_vivido_por_escena": r.fondo_stats,
             "gloria_ocupacion_por_escena": r.gloria_ocupacion,
+            "gloria_bloqueos": r.gloria_bloqueos,
             "objeto_rostro": r.objeto_rostro}
 
 

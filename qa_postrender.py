@@ -77,6 +77,136 @@ def inspeccion_temporal_rostro(trazabilidad: list) -> dict:
             "total_invasiones": len(invasiones)}
 
 
+def _area_interseccion(a: dict, b: dict) -> float:
+    x = max(0, min(a["x"] + a["ancho"], b["x"] + b["ancho"])
+            - max(a["x"], b["x"]))
+    y = max(0, min(a["y"] + a["alto"], b["y"] + b["alto"])
+            - max(a["y"], b["y"]))
+    return x * y
+
+
+def detectar_objetos_sobre_cuerpos(trazabilidad: list,
+                                   umbral: float = 0.35) -> dict:
+    """Objeto pegado sobre el cuerpo: interseccion caja objeto/caja
+    personaje > umbral del area del objeto, en cualquier frame."""
+    invasiones = []
+    for fr in trazabilidad or []:
+        for obj in fr.get("objetos", []):
+            area_obj = max(1, obj["caja"]["ancho"] * obj["caja"]["alto"])
+            for per in fr.get("personajes", []):
+                ratio = _area_interseccion(obj["caja"], per["caja"]) / area_obj
+                if ratio > umbral:
+                    invasiones.append({
+                        "t": fr.get("t"), "escena": fr.get("escena"),
+                        "objeto": obj["nombre"], "personaje": per["nombre"],
+                        "ratio_sobre_cuerpo": round(ratio, 3),
+                        "caja_objeto": obj["caja"],
+                        "caja_personaje": per["caja"]})
+    return {"ok": not invasiones, "umbral": umbral,
+            "frames_inspeccionados": len(trazabilidad or []),
+            "invasiones": invasiones,
+            "total_invasiones": len(invasiones)}
+
+
+def detectar_duplicados(trazabilidad: list, inventory: dict | None = None) -> dict:
+    """Mismo nombre/asset 2+ cajas en una escena, o protagonista
+    tambien como fondo (retrato fondo + personaje encima)."""
+    duplicados = []
+    assets_personaje = {}
+    for res in (inventory or {}).get("resources", {}).values():
+        if res.get("tipo") == "personaje":
+            for campo in ("asset", "original"):
+                if res.get(campo):
+                    assets_personaje[str(res[campo])] = res.get("nombre")
+    for esc, fondo in ((inventory or {}).get("fondos_por_escena")
+                       or {}).items():
+        if isinstance(fondo, dict) and str(fondo.get("path") or "") \
+                in assets_personaje:
+            duplicados.append({
+                "escena": esc, "tipo": "protagonista_en_fondo",
+                "nombre": assets_personaje[str(fondo.get("path"))],
+                "asset": fondo.get("path")})
+    for fr in trazabilidad or []:
+        cajas = []
+        for grupo in ("personajes", "objetos", "gloria"):
+            for item in fr.get(grupo, []):
+                cajas.append((item.get("nombre"),
+                              item.get("asset") or item.get("ruta"),
+                              grupo))
+        for clave, indice in (("nombre", 0), ("asset", 1)):
+            conteo = {}
+            for caja in cajas:
+                if caja[indice]:
+                    conteo[caja[indice]] = conteo.get(caja[indice], 0) + 1
+            for valor, n in conteo.items():
+                if n >= 2:
+                    duplicados.append({
+                        "t": fr.get("t"), "escena": fr.get("escena"),
+                        "tipo": f"{clave}_duplicado", clave: valor,
+                        "cajas": n})
+        fondo = fr.get("fondo")
+        if fondo and str(fondo) in assets_personaje:
+            duplicados.append({
+                "t": fr.get("t"), "escena": fr.get("escena"),
+                "tipo": "protagonista_en_fondo",
+                "nombre": assets_personaje[str(fondo)], "asset": fondo})
+    # Un duplicado por escena/tipo/valor, no por frame.
+    vistos, unicos = set(), []
+    for d in duplicados:
+        clave = (str(d.get("escena")), d["tipo"],
+                 d.get("nombre") or d.get("asset"))
+        if clave not in vistos:
+            vistos.add(clave)
+            unicos.append(d)
+    return {"ok": not unicos, "duplicados": unicos,
+            "total_duplicados": len(unicos)}
+
+
+TITULO_MARGEN_X = 40
+TITULO_Y_MIN, TITULO_Y_MAX = 40, 340
+
+
+def validar_titulo_zona_segura(titulo, personajes: list | None = None) -> dict:
+    """Titulo en zona segura: margenes laterales/superior, banda
+    superior y nunca sobre una cara."""
+    caja = titulo.get("caja") if isinstance(titulo, dict) else titulo
+    if not caja:
+        return {"ok": True, "errores": []}
+    errores = []
+    if caja["x"] < TITULO_MARGEN_X or \
+            caja["x"] + caja["ancho"] > 1080 - TITULO_MARGEN_X:
+        errores.append(f"titulo fuera de margen lateral x={caja['x']} "
+                       f"ancho={caja['ancho']} (margen {TITULO_MARGEN_X}px)")
+    if caja["y"] < TITULO_Y_MIN or caja["y"] + caja["alto"] > TITULO_Y_MAX:
+        errores.append(f"titulo fuera de banda superior segura "
+                       f"y={caja['y']} alto={caja['alto']}")
+    for per in personajes or []:
+        rostro = per.get("rostro") or caja_rostro(per["caja"])
+        if _intersecta(caja, rostro):
+            errores.append(f"titulo sobre cara de {per.get('nombre')}")
+    return {"ok": not errores, "errores": errores, "caja": caja}
+
+
+def detectar_titulos_fuera_zona_segura(trazabilidad: list) -> dict:
+    violaciones = []
+    for fr in trazabilidad or []:
+        if fr.get("titulo"):
+            r = validar_titulo_zona_segura(fr["titulo"],
+                                           fr.get("personajes", []))
+            for error in r["errores"]:
+                violaciones.append({"t": fr.get("t"),
+                                    "escena": fr.get("escena"),
+                                    "error": error})
+    vistos, unicos = set(), []
+    for v in violaciones:
+        clave = (str(v["escena"]), v["error"])
+        if clave not in vistos:
+            vistos.add(clave)
+            unicos.append(v)
+    return {"ok": not unicos, "violaciones": unicos,
+            "total_violaciones": len(unicos)}
+
+
 def medir_ancho_visible_alpha(im_rgba, x: float, y: float,
                               umbral: int = 16, ancho_canvas: int = 1080) -> dict:
     """Ancho visible REAL medido sobre pixeles: bbox del canal alfa
@@ -144,6 +274,9 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
     # trazabilidad frame a frame no se certifica ninguna de las dos.
     temporal_rostro = inspeccion_temporal_rostro(trazabilidad)
     gloria_medida = medir_gloria_trazabilidad(trazabilidad)
+    sobre_cuerpos = detectar_objetos_sobre_cuerpos(trazabilidad)
+    duplicados = detectar_duplicados(trazabilidad, inventory)
+    titulos_zona = detectar_titulos_fuera_zona_segura(trazabilidad)
     base = pathlib.Path(base)
     entradas = {(a["escena"], a["entidad"]): a for a in sincronizacion.get("apariciones", [])}
     plan_path = base / "plan-visual.json"
@@ -321,6 +454,30 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
                                "intencion_escena": intencion,
                                "gloria_lugares": lugares,
                                "senales_oleo": senales})
+    # Objetos sobre cuerpos / duplicados / titulo zona segura: la
+    # geometria bonita no certifica si el frame trae estos defectos.
+    if trazabilidad:
+        escenas_malas = set()
+        for inv in sobre_cuerpos["invasiones"]:
+            escenas_malas.add(inv["escena"])
+            bloqueos.append(
+                f"escena {inv['escena']}: objeto {inv['objeto']} sobre "
+                f"cuerpo de {inv['personaje']} "
+                f"({inv['ratio_sobre_cuerpo']:.0%} del objeto)")
+        for dup in duplicados["duplicados"]:
+            try:
+                escenas_malas.add(int(dup["escena"]))
+            except (TypeError, ValueError):
+                pass
+            bloqueos.append(f"escena {dup['escena']}: duplicado "
+                            f"{dup['tipo']} {dup.get('nombre') or dup.get('asset')}")
+        for vio in titulos_zona["violaciones"]:
+            escenas_malas.add(vio["escena"])
+            bloqueos.append(f"escena {vio['escena']}: {vio['error']}")
+        bloqueos = list(dict.fromkeys(bloqueos))
+        for escena_qa in escenas_qa:
+            if escena_qa["escena"] in escenas_malas:
+                escena_qa["nota"] = min(escena_qa["nota"], 40)
     # puerta oleo estricto sobre inventario + senales visuales por frame
     plan_llega = qa_plan_llega_mp4(
         {"escenas": list(plan_escenas.values())}, trazabilidad) \
@@ -333,7 +490,8 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
     for res in inventory.get("resources", {}).values():
         ruta = base / res["asset"]
         if ruta.suffix.lower() == ".png" and ruta.exists():
-            recortes[res["nombre"]] = urraca.recorte_impecable(ruta)["impecable"]
+            recortes[res["nombre"]] = urraca.recorte_impecable(
+                ruta, tipo=res.get("tipo"))["impecable"]
     if not all(recortes.values()):
         bloqueos.append("recorte no impecable en inventario")
     notas = [e["nota"] for e in escenas_qa]
@@ -350,6 +508,12 @@ def evaluar_mp4(mp4, timeline, sincronizacion, inventory, base,
                 "total_invasiones": temporal_rostro["total_invasiones"],
                 "invasiones": temporal_rostro["invasiones"][:20]},
             "gloria_medida_por_escena": {str(k): v for k, v in gloria_medida.items()},
+            "objetos_sobre_cuerpos": {
+                "ok": sobre_cuerpos["ok"],
+                "total_invasiones": sobre_cuerpos["total_invasiones"],
+                "invasiones": sobre_cuerpos["invasiones"][:20]},
+            "duplicados": duplicados,
+            "titulos_zona_segura": titulos_zona,
             "oleo_estricto_errores": oleo_errores,
             "plan_llega_mp4": plan_llega,
             "nota_geometrica_subnota": nota_geometrica}
