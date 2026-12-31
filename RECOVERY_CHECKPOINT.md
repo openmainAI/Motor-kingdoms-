@@ -88,3 +88,11 @@ no merge a `main`, no publicar. No se autoriza paso a VM ni mejora 2.
 - Re-auditoría OpenCode Redmi: APPROVE 22/22 hashes idénticos.
 - main intacta 1e6f4452af9cd35cc5482686d2b47befe28f220f.
 - Aprobación ejecutiva pendiente. No mejora 2.
+
+## Validación VM Mejora 1 (30 dic 2026)
+- SHA: 12f818c22eab114281872f0fb0bdfc6a1503233a
+- test_qa_tecnico: Ran 22 tests in 8.736s OK
+- Suite: Ran 152 tests in 22.269s OK (skipped=1)
+- Boabdil v11: ORO, -17.77 LUFS, -1.69 dBTP, sha256 f6bed6f4c6221b3234310f6b83f9f5fbdef28554a811f10bb7c59a8c350f1d2a intacto
+- Veto OpenCode APPROVE, revisión técnica aprobada.
+- Skipped=1 identificado: test_director.test_objeto_aparece_en_frame, motivo "sin produccion boabdil-v04" en clon VM (producción no incluida en repo). No oculta fallo QA técnico; 22/22 MP4 corrieron.

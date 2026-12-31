@@ -78,3 +78,12 @@ visto de Alejandro no se publica.
   Boabdil; fallback estimado declarado cuando cae.
 - Retratos Boabdil/Isabel/Fernando son busto, no cuerpo completo.
 - Voz oficial: Speechify Guille es-ES simba-3.5.
+
+## Validación VM Mejora 1 (30 dic 2026)
+- SHA clon: 12f818c22eab114281872f0fb0bdfc6a1503233a
+- 22 pruebas MP4: OK en 8.736s
+- Suite completa: 152 tests OK (skipped=1) en 22.269s
+- Boabdil v11 QA técnico: ok=true ORO, 991 frames, sin negros/blancos/congelados/saltos, -17.77 LUFS, true peak -1.69 dBTP, source_modified=false
+- MP4 sha256 antes/después: f6bed6f4c6221b3234310f6b83f9f5fbdef28554a811f10bb7c59a8c350f1d2a
+- Revisión técnica y veto OpenCode: APPROVE, ya no pendientes. Aprobación ejecutiva GPT/Alejandro registrada.
+- Skipped=1: test_objeto_aparece_en_frame sin produccion boabdil-v04 en clon, justificado.
