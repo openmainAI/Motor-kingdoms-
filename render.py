@@ -854,6 +854,12 @@ def renderizar(base: pathlib.Path, voz: pathlib.Path, salida: pathlib.Path,
         ruta = base / asset_gate
         if ruta.suffix.lower() == ".png":
             imp = urraca.recorte_impecable(ruta, tipo=tipo_gate)
+            if tipo_gate == "personaje" and imp["impecable"]:
+                ana = urraca.qa_rostro_manos_vestuario(ruta)
+                if not ana["ok"]:
+                    return {"ok": False, "errores": [
+                        f"{nombre_gate}: QA rostro/manos/vestuario: "
+                        + "; ".join(ana["errores"])], "anatomia": ana}
             if not imp["impecable"]:
                 return {"ok": False, "errores": [f"{nombre_gate}: recorte no impecable, "
                         "cambiar obra o Flow/HF declarado: " + "; ".join(imp["errores"])]}

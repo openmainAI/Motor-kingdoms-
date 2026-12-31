@@ -8,7 +8,7 @@ def _obra(path, semilla=0, recolor=False):
     im = Image.new("RGB", (400, 500), (30 + semilla, 25, 60))
     d = ImageDraw.Draw(im)
     for i in range(8):
-        alto = (i + 1) * 55 if not semilla else (8 - i) * 55
+        alto = (i + 1) * 55 if not semilla else ((i * 37 + semilla) % 8 + 1) * 55
         d.rectangle((i * 50, 500 - alto, i * 50 + 48, 500),
                     fill=(200 - i * 18, 90 + i * 12, 40))
     if recolor:
@@ -101,3 +101,41 @@ class TestP1QAMovimiento(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHuellaEspejoRecorte(unittest.TestCase):
+    def test_espejada_y_recortada_bloquean(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td); _obra(base / "a.jpg")
+            im = Image.open(base / "a.jpg")
+            im.transpose(Image.FLIP_LEFT_RIGHT).save(base / "espejo.jpg")
+            w, h = im.size
+            im.crop((int(w*.1), int(h*.1), int(w*.9), int(h*.9))).save(base / "recorte.jpg")
+            for disfraz in ("espejo.jpg", "recorte.jpg"):
+                inv = {"resources": {}, "fondos_por_escena": {
+                    "0": {"path": "a.jpg"}, "1": {"path": disfraz}}}
+                self.assertTrue(any("huella" in e for e in
+                    repeticion.errores_repeticion(inv, base=base)), disfraz)
+
+
+class TestAnatomia(unittest.TestCase):
+    def _personaje(self, path, con_rostro=True, con_manos=True):
+        im = Image.new("RGBA", (300, 700), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        d.polygon([(90,180),(210,180),(250,690),(50,690)], fill=(120,30,40,255))
+        d.rectangle((70,300,230,520), fill=(40,60,140,255))
+        if con_rostro:
+            d.ellipse((110,30,190,150), fill=(222,172,138,255))
+        if con_manos:
+            d.ellipse((55,430,95,500), fill=(222,172,138,255))
+            d.ellipse((205,430,245,500), fill=(222,172,138,255))
+        im.save(path)
+    def test_personaje_completo_pasa_y_sin_rostro_bloquea(self):
+        with tempfile.TemporaryDirectory() as td:
+            ok = pathlib.Path(td)/"ok.png"; self._personaje(ok)
+            self.assertTrue(urraca.qa_rostro_manos_vestuario(ok)["ok"])
+            mal = pathlib.Path(td)/"mal.png"; self._personaje(mal, con_rostro=False)
+            qa = urraca.qa_rostro_manos_vestuario(mal)
+            self.assertFalse(qa["ok"]); self.assertTrue(any("rostro" in e for e in qa["errores"]))
+            sin_manos = pathlib.Path(td)/"sm.png"; self._personaje(sin_manos, con_manos=False)
+            self.assertFalse(urraca.qa_rostro_manos_vestuario(sin_manos)["ok"])

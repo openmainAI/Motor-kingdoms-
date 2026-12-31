@@ -187,3 +187,49 @@ def recorte_impecable(png: str | pathlib.Path, tipo: str | None = None) -> dict:
             "pegado_bordes": pegado,
             "semi_ratio": round(semi / total, 3),
             "componentes": len(componentes)}
+
+
+def _es_piel(r, g, b):
+    return 140 < r < 256 and 90 < g < 210 and 60 < b < 180 and 15 < r - g < 85 and r > b + 30
+
+
+def qa_rostro_manos_vestuario(png, clase=None):
+    """Gate medido personaje: rostro (cluster piel zona superior, sin
+    corte en borde), manos (piel zona media-inferior en medio/cuerpo),
+    vestuario (varianza de color bajo el rostro). No certifica identidad:
+    eso sigue siendo contacto visual; bloquea recorte sin rostro,
+    rostro cercenado, sin manos donde la clase las exige y vestuario
+    plano de tarjeta."""
+    im = Image.open(png).convert("RGBA")
+    alpha = im.getchannel("A"); bbox = alpha.getbbox()
+    if not bbox:
+        return {"ok": False, "errores": ["sin sujeto"]}
+    x0, y0, x1, y1 = bbox; w, h = x1 - x0, y1 - y0
+    clase = clase or clasificar_recorte(png)["clase"]
+    chico = im.crop(bbox).resize((200, 300))
+    datos = list(chico.getdata())
+    def piel_en(y_ini, y_fin):
+        sel = [datos[y * 200 + x] for y in range(y_ini, y_fin)
+               for x in range(200) if datos[y * 200 + x][3] > 200]
+        return (sum(1 for r, g, b, a in sel if _es_piel(r, g, b))
+                / max(1, len(sel)))
+    rostro = piel_en(0, 105)          # 35% superior
+    manos = piel_en(150, 285)         # zona media-inferior
+    vest = [datos[y * 200 + x][:3] for y in range(105, 300)
+            for x in range(200) if datos[y * 200 + x][3] > 200]
+    media = [sum(c[i] for c in vest) / max(1, len(vest)) for i in range(3)]
+    varianza = sum(sum((c[i] - media[i]) ** 2 for i in range(3))
+                   for c in vest) / max(1, len(vest))
+    errores = []
+    if rostro < 0.015:
+        errores.append(f"rostro no medible: piel zona superior {rostro:.1%}")
+    # cabeza cercenada la cubre recorte_impecable (pegado a borde);
+    # piel en fila superior da falso positivo en grabado sepia.
+    if clase in ("cuerpo_completo", "medio_cuerpo") and manos < 0.004:
+        errores.append(f"manos no medibles en {clase}: piel media-inferior {manos:.2%}")
+    if varianza < 250:
+        errores.append(f"vestuario plano sin textura: varianza {varianza:.0f}")
+    return {"ok": not errores, "errores": errores, "clase": clase,
+            "rostro_piel_ratio": round(rostro, 4),
+            "manos_piel_ratio": round(manos, 4),
+            "vestuario_varianza": round(varianza, 1)}

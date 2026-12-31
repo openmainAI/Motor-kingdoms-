@@ -9,48 +9,68 @@ import pathlib
 UMBRAL_HUELLA = 10  # distancia Hamming /64: misma obra disfrazada
 
 
-def huella_visual(ruta) -> int | None:
-    """dHash 64 bits sobre luminancia; robusto a escala/recolor leve."""
+def _dhash(im) -> int:
+    gris = im.convert("L").resize((9, 8))
+    px = list(gris.getdata()); huella = 0
+    for y in range(8):
+        for x in range(8):
+            huella = (huella << 1) | int(px[y * 9 + x] > px[y * 9 + x + 1])
+    return huella
+
+
+def huellas_visual(ruta) -> list[int]:
+    """Conjunto de huellas: obra, espejada y recortes (centro 80/65%,
+    mitades). Espejear/recortar la misma obra comparte huella con
+    alguna variante del original; obra distinta no."""
     try:
         from PIL import Image
-        with Image.open(ruta) as im:
-            gris = im.convert("L").resize((9, 8))
-        px = list(gris.getdata())
-        huella = 0
-        for y in range(8):
-            for x in range(8):
-                huella = (huella << 1) | int(px[y * 9 + x] > px[y * 9 + x + 1])
-        return huella
+        with Image.open(ruta) as im0:
+            im = im0.convert("RGB")
     except Exception:
-        return None
+        return []
+    w, h = im.size; variantes = [im, im.transpose(Image.FLIP_LEFT_RIGHT)]
+    for f in (0.8, 0.65):
+        dx, dy = int(w * (1 - f) / 2), int(h * (1 - f) / 2)
+        variantes.append(im.crop((dx, dy, w - dx, h - dy)))
+        variantes.append(variantes[-1].transpose(Image.FLIP_LEFT_RIGHT))
+    variantes += [im.crop((0, 0, w // 2, h)), im.crop((w // 2, 0, w, h)),
+                  im.crop((0, 0, w, h // 2)), im.crop((0, h // 2, w, h))]
+    return [_dhash(v) for v in variantes]
+
+
+def huella_visual(ruta) -> int | None:
+    hs = huellas_visual(ruta)
+    return hs[0] if hs else None
 
 
 def _distancia(a: int, b: int) -> int:
     return bin(a ^ b).count("1")
 
 
+def distancia_huellas(ha: list[int], hb: list[int]) -> int:
+    return min((_distancia(a, b) for a in ha for b in hb), default=64)
+
+
 def _huellas_hermanas(items, base):
-    """items: [(etiqueta, path, continuidad_declarada)] -> errores si
-    dos paths distintos comparten huella (misma obra) sin continuidad
-    narrativa declarada del mismo lugar."""
     errores, huellas = [], []
     for etiqueta, ruta, continuidad in items:
         if not ruta:
             continue
         completo = pathlib.Path(base) / ruta if base else pathlib.Path(ruta)
-        huella = huella_visual(completo) if completo.is_file() else None
-        if huella is not None:
-            huellas.append((etiqueta, ruta, continuidad, huella))
+        hs = huellas_visual(completo) if completo.is_file() else []
+        if hs:
+            huellas.append((etiqueta, ruta, continuidad, hs))
     for i in range(len(huellas)):
         for j in range(i + 1, len(huellas)):
             ea, ra, ca, ha = huellas[i]
             eb, rb, cb, hb = huellas[j]
-            if ra != rb and _distancia(ha, hb) <= UMBRAL_HUELLA \
-                    and not (ca and cb):
+            d = distancia_huellas(ha, hb)
+            if ra != rb and d <= UMBRAL_HUELLA and not (ca and cb):
                 errores.append(
                     f"huella visual misma obra disfrazada: {ea} ({ra}) "
-                    f"vs {eb} ({rb}), distancia {_distancia(ha, hb)}/64")
+                    f"vs {eb} ({rb}), distancia {d}/64")
     return errores
+
 
 MAX_REUSO_FONDO = 2
 MAX_REUSO_VARIANTE = 2

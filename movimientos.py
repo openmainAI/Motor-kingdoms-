@@ -175,6 +175,8 @@ def qa_movimiento_medido(plan_visual: dict, trazabilidad: list[dict]) -> dict:
             serie.sort()
             vel_max = esc_frame_max = 0.0
             for (ta, ca), (tb, cb) in zip(serie, serie[1:]):
+                if ta - t0 < 1.2:
+                    continue  # ventana de entrada M1/M6, no reposo
                 dt = max(1e-6, tb - ta)
                 vel_max = max(vel_max, abs(cb["x"] - ca["x"]) / dt,
                               abs(cb["y"] - ca["y"]) / dt)
