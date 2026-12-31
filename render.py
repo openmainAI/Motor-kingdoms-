@@ -124,7 +124,7 @@ def gate_inventario(inventory: dict, base=None) -> list[str]:
                 f"{res.get('nombre', clave)}: escudo alto {cfg['alto']}px "
                 ">480 sin detalle declarado (escudo tarjeta)")
     errores += [f"repeticion: {e}"
-                for e in repeticion.errores_repeticion(inventory)]
+                for e in repeticion.errores_repeticion(inventory, base=base)]
     return list(dict.fromkeys(errores))
 
 
@@ -363,7 +363,7 @@ class Render:
     @staticmethod
     def spring(p):
         p = min(1.0, max(0.0, p))
-        return 1 - math.exp(-6 * p) * math.cos(9 * p)
+        return 1 - math.exp(-6 * p)  # entrada amortiguada, sin rebote
 
     @staticmethod
     def paste(canvas, im, x, y, opacity=1.0):
@@ -423,10 +423,10 @@ class Render:
         punch = 1 + 0.05 * math.exp(-((t_local - offset - 0.35) ** 2) / 0.06)
         if "punch" in mov:  # M4 consumido, acotado para no cortar rostro
             punch *= 1 + (mov["punch"] - 1) * 0.35
-        rehook = mov.get("rehook", 1 + 0.028 * math.exp(
-            -(((inicio + t_local) % 6.0) - 0.4) ** 2 / 0.10))
-        alto = round(alto_base * (0.84 + 0.16 * entrada) * punch * rehook
-                     * (1 + 0.011 * math.sin(t_local * 2.6)))  # bob: nada quieto >1.2s
+        # Reposo estable: sin bob/deriva/oscilacion automatica.
+        # Solo entrada amortiguada, punch/rehook seleccionados (M4/M12).
+        rehook = mov.get("rehook", 1.0)
+        alto = round(alto_base * (0.84 + 0.16 * entrada) * punch * rehook)
         alto = min(alto, 1400)  # composicion: cabeza bajo titulo, sin zoom roto
         clave = (nombre, ruta_var, round(alto / 8) * 8)
         if clave not in self.resize_cache:
@@ -443,7 +443,6 @@ class Render:
             cx += round((1 - entrada) * 200)
         if anim in ("desplaza", "crece"):
             cx -= round((1 - entrada) * 120)
-        cx += round(14 * math.sin(t_local * 1.35))  # deriva continua 2.5D
         cx += round(mov.get("parallax_px", {}).get("personaje", 0))  # M2
         opacity = actor.get("opacidad", 1.0)
         if actor.get("sale"):
@@ -469,7 +468,7 @@ class Render:
                 clase = "medio_cuerpo"
             self.cache[("clase", nombre, ruta_var)] = clase
         cx = min(max(cx, r.width / 2 - 30), W - r.width / 2 + 30)
-        pies = (1980 if clase == "busto" else 1710) + round(7 * math.sin(t_local * 1.9))
+        pies = 1980 if clase == "busto" else 1710  # reposo: pies fijos
         clave_s = ("sombra", nombre, ruta_var, r.size)
         if clave_s not in self.cache:
             sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
@@ -531,8 +530,8 @@ class Render:
             if clave_r not in self.cache:
                 self.cache[clave_r] = im.resize((round(ancho * escala), round(alto * escala)), Image.LANCZOS)
             r = self.cache[clave_r]
-            cx = 540 + round(34 * math.sin(t_local * 0.9))
-            cy = 735 + round(8 * math.sin(t_local * 1.6 + 1))
+            cx = 540 + round(getattr(self, 'mov_frame', {}).get('parallax_px', {}).get('gloria', 0))
+            cy = 735
             clave_s = ("gloria_sombra", ruta, r.size)
             if clave_s not in self.cache:
                 sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
@@ -568,8 +567,8 @@ class Render:
         entrada = self.spring((t_local - offset) / 0.7)
         escala = 0.88 + 0.12 * entrada + 0.04 * math.exp(-((t_local-offset-0.4)**2)/0.08) + 0.02 * min(1.0, t_local / 4)
         r = im.resize((round(ancho * escala), round(alto * escala)), Image.LANCZOS)
-        cx = 540 + round(34 * math.sin(t_local * 0.9))
-        cy = 735 + round(8 * math.sin(t_local * 1.6 + 1))
+        cx = 540 + round(getattr(self, 'mov_frame', {}).get('parallax_px', {}).get('gloria', 0))
+        cy = 735
         sombra = Image.new("RGBA", r.size, (0, 0, 0, 0))
         sombra.putalpha(r.getchannel("A").point(lambda v: int(v * 0.45))
                         .filter(ImageFilter.GaussianBlur(14)))
@@ -599,8 +598,7 @@ class Render:
         cfg = self.objeto_cfg.get(nombre, {})
         enc_obj, _ = parametros_encuadre(self.plan_visual, escena_idx)
         factor_detalle = 1.35 if enc_obj.startswith("detalle_objeto") else 1.0
-        alto_base = round(alto_objeto_render(nombre, cfg, enc_obj) * factor_detalle * (0.82 + 0.18 * entrada) * punch
-                          * (1 + 0.008 * math.sin(t_local * 2.0)))
+        alto_base = round(alto_objeto_render(nombre, cfg, enc_obj) * factor_detalle * (0.82 + 0.18 * entrada) * punch)
         if "escudo" in nombre.lower() and factor_detalle == 1.0 \
                 and not cfg.get("detalle"):
             alto_base = min(alto_base, ESCUDO_ALTO_MAX)
@@ -608,7 +606,7 @@ class Render:
         estado = self.estado_actor(actor, inicio + t_local)
         if estado and not cfg.get("cx"):  # cfg director manda posicion
             cx0 += max(-120, min(120, estado["x"] - actor["pos"]["x"]))
-        cy0 = cfg.get("cy", 1040) + round(9 * math.sin(t_local * 1.7))
+        cy0 = cfg.get("cy", 1040)  # objeto en reposo estable, sin flotacion
         # Garantia rostro libre en TODO frame: recolocar lateral/
         # vertical y, si aun invade, reducir el objeto hasta que
         # quepa fuera de toda caja facial. Nunca dibujar invadiendo

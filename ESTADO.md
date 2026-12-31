@@ -91,3 +91,12 @@ visto de Alejandro no se publica.
 - Correcciones editoriales aplicadas en motor-v6: búsqueda obligatoria/evidencia, LLAMA, sin óvalo/fondo retrato, QA editorial, recorte, repetición obra. Suite 177 OK skipped=1.
 - Biblioteca M1-M12 implementada: movimientos.py catalogo seleccion por acontecimiento, director plan-visual movimientos con motivo, render consume parametros (camara/parallax/punch/pulso/whip/atmosfera/rehook) y qa_ejecucion bloquea no ejecutado/rostro cortado/encime. v03 autoridad, v9 no reactivado. Suite 193 OK skipped=1.
 - Adquisicion obligatoria M1-M12: preparador 2 rondas, descartados con motivo, identidad contexto, anti-sustitucion personaje-escudo. Busqueda real Urraca 11 recursos x 6 proveedores x 2 rondas: 15 candidatos, 0 aprobados QA, inventario BLOQUEADO, fallback Flow/HF declarado. Evidencia producciones/urraca-adquisicion-v01 en VM.
+- P0/P1 auditoria GPT (31 dic 2026): fuera oscilacion automatica
+  (bob/deriva/pies/gloria/objeto sin math.sin en render, rehook solo
+  M12 seleccionado, entrada spring amortiguada sin rebote, personaje
+  en reposo estable, camara push-in, parallax monotono por
+  profundidad); huella visual dHash misma obra disfrazada bloquea
+  salvo continuidad_declarada; siluetas rectangulo/fantasma
+  regresion; qa_movimiento_medido amplitud/velocidad/escala bloquea
+  deriva sin M4/M6/M12. Suite 207 OK skipped=1 justificado.
+  Muse unico escribe GitHub, GPT audita, OpenCode veto.

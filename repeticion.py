@@ -2,6 +2,55 @@
 fondo/personaje/pose en beats seguidos y limita reutilizacion total.
 Orden Alejandro 30 dic 2026: se repiten muchas imagenes."""
 from collections import Counter
+import pathlib
+
+# P0 GPT: huella visual (dHash) + procedencia. Recortar, espejear o
+# recolorar la misma obra no crea fondo/variante nueva.
+UMBRAL_HUELLA = 10  # distancia Hamming /64: misma obra disfrazada
+
+
+def huella_visual(ruta) -> int | None:
+    """dHash 64 bits sobre luminancia; robusto a escala/recolor leve."""
+    try:
+        from PIL import Image
+        with Image.open(ruta) as im:
+            gris = im.convert("L").resize((9, 8))
+        px = list(gris.getdata())
+        huella = 0
+        for y in range(8):
+            for x in range(8):
+                huella = (huella << 1) | int(px[y * 9 + x] > px[y * 9 + x + 1])
+        return huella
+    except Exception:
+        return None
+
+
+def _distancia(a: int, b: int) -> int:
+    return bin(a ^ b).count("1")
+
+
+def _huellas_hermanas(items, base):
+    """items: [(etiqueta, path, continuidad_declarada)] -> errores si
+    dos paths distintos comparten huella (misma obra) sin continuidad
+    narrativa declarada del mismo lugar."""
+    errores, huellas = [], []
+    for etiqueta, ruta, continuidad in items:
+        if not ruta:
+            continue
+        completo = pathlib.Path(base) / ruta if base else pathlib.Path(ruta)
+        huella = huella_visual(completo) if completo.is_file() else None
+        if huella is not None:
+            huellas.append((etiqueta, ruta, continuidad, huella))
+    for i in range(len(huellas)):
+        for j in range(i + 1, len(huellas)):
+            ea, ra, ca, ha = huellas[i]
+            eb, rb, cb, hb = huellas[j]
+            if ra != rb and _distancia(ha, hb) <= UMBRAL_HUELLA \
+                    and not (ca and cb):
+                errores.append(
+                    f"huella visual misma obra disfrazada: {ea} ({ra}) "
+                    f"vs {eb} ({rb}), distancia {_distancia(ha, hb)}/64")
+    return errores
 
 MAX_REUSO_FONDO = 2
 MAX_REUSO_VARIANTE = 2
@@ -28,7 +77,7 @@ def registro_por_escena(inventory: dict) -> list[dict]:
     return reg
 
 
-def errores_repeticion(inventory: dict) -> list[str]:
+def errores_repeticion(inventory: dict, base=None) -> list[str]:
     reg = registro_por_escena(inventory)
     errores = []
     for a, b in zip(reg, reg[1:]):
@@ -52,6 +101,18 @@ def errores_repeticion(inventory: dict) -> list[str]:
             errores.append(
                 f"{nombre} variante reutilizada {n} veces (max {MAX_REUSO_VARIANTE}): {var}")
     errores += _errores_misma_obra(inventory)
+    if base is not None:
+        fondos = [(f"fondo escena {esc}", f.get("path"),
+                   bool(f.get("continuidad_declarada")))
+                  for esc, f in (inventory.get("fondos_por_escena") or {}).items()
+                  if isinstance(f, dict)]
+        errores += _huellas_hermanas(fondos, base)
+        for clave, res in (inventory.get("resources") or {}).items():
+            variantes = [(f"{res.get('nombre', clave)} variante escena {esc}",
+                          ruta, False)
+                         for esc, ruta in
+                         (res.get("variantes_por_escena") or {}).items()]
+            errores += _huellas_hermanas(variantes, base)
     return errores
 
 

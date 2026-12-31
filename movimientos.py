@@ -95,11 +95,13 @@ def parametros_frame(seleccion: list[dict], t_local: float, dur: float,
     """Parametros que render CONSUME en el frame. Determinista."""
     ids = {m["id"] for m in seleccion}
     p = min(1.0, t_local / dur) if dur else 0.0
-    cam = math.sin(p * math.pi)  # ida suave, continuidad
+    # Parallax de camara: desplazamiento monotono pequeno por
+    # profundidad (push-in), nunca ida/vuelta oscilante en reposo.
+    cam = p
     out = {"ids": sorted(ids), "p": round(p, 4)}
     if "M1" in ids:
         x = min(1.0, t_local / 0.6)
-        out["hook_spring"] = round(1 - math.exp(-6 * x) * math.cos(10 * x), 4)
+        out["hook_spring"] = round(1 - math.exp(-6 * x), 4)  # amortiguado, sin rebote
     if "M2" in ids:
         amp = CATALOGO["M2"]["params"]["amplitud_px"] * cam
         out["parallax_px"] = {k: round(amp * v, 1) for k, v in
@@ -146,6 +148,71 @@ def validar_seleccion(seleccion: list[dict]) -> list[str]:
     return errores
 
 
+# P1 GPT: QA de movimiento MEDIDO, no solo "hubo movimiento".
+# Reposo (tras entrada 1.2 s, sin M4/M6/M12 que lo justifiquen):
+# personaje estable. Velocidad/escala por frame acotadas siempre.
+REPOSO_AMP_X_MAX, REPOSO_AMP_Y_MAX = 60, 40
+REPOSO_ESCALA_MAX = 1.08
+VELOCIDAD_MAX_PX_S, ESCALA_FRAME_MAX = 420, 0.04
+
+
+def qa_movimiento_medido(plan_visual: dict, trazabilidad: list[dict]) -> dict:
+    errores, metricas = [], {}
+    for esc in (plan_visual or {}).get("escenas", []):
+        idx = esc["escena"]
+        sel = {m["id"] for m in esc.get("movimientos", [])}
+        frames = [f for f in trazabilidad if f.get("escena") == idx]
+        if not frames:
+            continue
+        t0 = min(f.get("t", 0) for f in frames)
+        por_nombre: dict[str, list] = {}
+        for f in frames:
+            for per in f.get("personajes", []):
+                por_nombre.setdefault(per["nombre"], []).append(
+                    (f.get("t", 0), per["caja"]))
+        met = {}
+        for nombre, serie in por_nombre.items():
+            serie.sort()
+            vel_max = esc_frame_max = 0.0
+            for (ta, ca), (tb, cb) in zip(serie, serie[1:]):
+                dt = max(1e-6, tb - ta)
+                vel_max = max(vel_max, abs(cb["x"] - ca["x"]) / dt,
+                              abs(cb["y"] - ca["y"]) / dt)
+                if ca["alto"]:
+                    esc_frame_max = max(esc_frame_max,
+                                        abs(cb["alto"] / ca["alto"] - 1))
+            reposo = [c for t, c in serie if t - t0 >= 1.2]
+            amp_x = (max(c["x"] for c in reposo)
+                     - min(c["x"] for c in reposo)) if reposo else 0
+            amp_y = (max(c["y"] for c in reposo)
+                     - min(c["y"] for c in reposo)) if reposo else 0
+            escala = (max(c["alto"] for c in reposo)
+                      / max(1, min(c["alto"] for c in reposo))) if reposo else 1.0
+            met[nombre] = {"amplitud_reposo_x_px": round(amp_x, 1),
+                           "amplitud_reposo_y_px": round(amp_y, 1),
+                           "escala_reposo_ratio": round(escala, 4),
+                           "velocidad_max_px_s": round(vel_max, 1),
+                           "escala_por_frame_max": round(esc_frame_max, 4)}
+            if vel_max > VELOCIDAD_MAX_PX_S:
+                errores.append(f"escena {idx} {nombre}: velocidad "
+                               f"{vel_max:.0f}px/s > {VELOCIDAD_MAX_PX_S}")
+            if esc_frame_max > ESCALA_FRAME_MAX:
+                errores.append(f"escena {idx} {nombre}: salto de escala "
+                               f"{esc_frame_max:.1%} por frame")
+            if not (sel & {"M4", "M6", "M12"}):
+                if amp_x > REPOSO_AMP_X_MAX or amp_y > REPOSO_AMP_Y_MAX:
+                    errores.append(
+                        f"escena {idx} {nombre}: deriva en reposo "
+                        f"x={amp_x:.0f}px y={amp_y:.0f}px sin justificacion")
+                if escala > REPOSO_ESCALA_MAX:
+                    errores.append(
+                        f"escena {idx} {nombre}: respiracion de escala "
+                        f"en reposo x{escala:.3f} sin justificacion")
+        metricas[idx] = met
+    return {"ok": not errores, "errores": sorted(set(errores)),
+            "metricas": metricas}
+
+
 def qa_ejecucion(plan_visual: dict, trazabilidad: list[dict],
                  ancho: int = 1080, alto: int = 1920) -> dict:
     """QA: lo seleccionado se ejecuto (trace), rostros dentro de lienzo,
@@ -183,7 +250,10 @@ def qa_ejecucion(plan_visual: dict, trazabilidad: list[dict],
         por_escena[idx] = {"seleccionados": sorted(sel),
                            "ejecutados": sorted(ejecutados & sel),
                            "frames": len(frames)}
+    medido = qa_movimiento_medido(plan_visual, trazabilidad)
+    errores += medido["errores"]
     # errores repetidos por frame: resumir unicos
     errores = sorted(set(errores))
     return {"ok": not errores, "errores": errores[:20],
-            "por_escena": por_escena}
+            "por_escena": por_escena,
+            "movimiento_medido": medido["metricas"]}

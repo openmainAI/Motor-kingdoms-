@@ -114,3 +114,16 @@ no merge a `main`, no publicar. No se autoriza paso a VM ni mejora 2.
 - render consume parametros_frame en frame/personaje/objeto/fondo/atmosfera; trazabilidad registra movimientos; qa-movimientos.json puerta.
 - Suite local: 193 tests OK (skipped=1 justificado boabdil-v04).
 - Adquisicion Urraca v01: asset_candidates sha256 134b0eaf1b3a0d0bec27a632640379c6f21ee77a38210d858f3594a5c587f063, contacto 3f6e3c06948eb110b4b6433b02a10444b64b5454a4e1975a0672cbff937d1777, 0 aprobados, no COMPLETE/render, main intacta.
+
+## P0/P1 GPT quirurgico (31 dic 2026)
+- render.py: fuera bob escala, deriva lateral, pies oscilantes,
+  gloria/objeto flotantes (math.sin eliminado), rehook automatico
+  eliminado (solo M12), spring amortiguada, gloria parallax M2.
+- movimientos.py: parallax monotono fondo<gloria<personaje, hook sin
+  coseno, qa_movimiento_medido en qa_ejecucion (amplitud reposo,
+  ratio escala, velocidad px/s, salto escala/frame).
+- repeticion.py: huella dHash 64b misma obra disfrazada bloquea,
+  continuidad_declarada ambas escenas excepcion.
+- director_visual.py: push-in lento, personaje reposo estable.
+- test_p0_p1_gpt.py: 8 regresiones. Suite 207 OK skipped=1.
+- Muse unico escribe GitHub (decision Alejandro 31 dic 2026).

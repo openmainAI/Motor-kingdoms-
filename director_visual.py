@@ -270,7 +270,7 @@ def analizar_beat(voz_raw: str, llamadas: list | None = None) -> dict:
       "plano_medio_monumental":"parallax_gloria_detras_protagonista",
       "primer_plano_tension":"push_in_rostro_objeto_retenido_sin_entregar",
       "plano_medio_tension_dos_actores":"parallax_dos_actores_enfrentados",
-      "busto_o_medio":"deriva_suave_con_spring_de_entrada"}[encuadre]
+      "busto_o_medio":"push_in_lento_personaje_en_reposo_estable"}[encuadre]
     necesarios = []
     for n in nombrados:
         necesarios.append({**n, "por_que": "nombrado en la narracion"})
